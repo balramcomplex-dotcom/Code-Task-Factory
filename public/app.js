@@ -1522,8 +1522,9 @@ function renderProgressModal() {
     : events.slice(-6).map(e => `[${e.stage || 'ORCH'}] ${e.message}`);
 
   root.innerHTML = `
-    <div class="alert-backdrop" role="dialog" aria-modal="true" aria-label="Orchestrator build and dependency progress">
-      <section class="progress-modal-card">
+    <div class="alert-modal" role="dialog" aria-modal="true" aria-label="Orchestrator build and dependency progress">
+      <div class="alert-backdrop"></div>
+      <section class="progress-modal-card" style="position:relative;z-index:2;">
         <div class="progress-modal-head">
           <div>
             <small>${escapeHtml(subtitle)}</small>
@@ -1555,6 +1556,8 @@ function renderProgressModal() {
     </div>
   `;
 
+  const logBox = root.querySelector('.progress-log-box');
+  if (logBox) logBox.scrollTop = logBox.scrollHeight;
   root.querySelector('#minimizeProgressBtn')?.addEventListener('click', () => {
     state.minimizedProgressKey = progressKey;
     root.innerHTML = '';
