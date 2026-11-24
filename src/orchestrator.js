@@ -1249,7 +1249,17 @@ async function runValidateStage(runId) {
         message: 'Running isolated Docker Harbor Oracle (non-root, --network none, bounded resources)'
       });
     });
-    const oracle = await runHarborOracle(initial.repository, runId);
+    // Exclude test files from tasks that already failed their 5 task gates so Harbor Oracle can verify passing sibling tasks cleanly
+    const passingTestSet = new Set(validationResults.filter(v => v.validation.status === 'PASS').flatMap(v => v.task.testFiles || []));
+    const failingOnlyTests = [...new Set(
+      validationResults
+        .filter(v => v.validation.status !== 'PASS')
+        .flatMap(v => v.task.testFiles || [])
+        .filter(f => !passingTestSet.has(f))
+    )];
+    const oracle = await runHarborOracle(initial.repository, runId, {
+      ignoreTestFiles: passingTestSet.size > 0 ? failingOnlyTests : []
+    });
 
     const validatedTasks = [];
     const failedGates = [];
