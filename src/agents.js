@@ -118,11 +118,11 @@ function parseAgentJson(rawText, providerLabel, doneReason = '') {
   const unwrapped = trimmed.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
   const tryParse = candidate => {
     try { return JSON.parse(candidate); } catch { /* next */ }
-    // Repair common invalid backslash escapes inside code strings (e.g. \s, \d, \w, \p, \')
+    // Repair common invalid backslash escapes inside strings (e.g. \`, \x, \s, \d) without breaking valid \\ pairs
     try {
       const repaired = candidate
         .replace(/,\s*([}\]])/g, '$1')
-        .replace(/\\(?!["\\/bfnrtu])/g, '\\\\');
+        .replace(/\\(?:(["\\/bfnrt]|u[0-9a-fA-F]{4})|([^]))/g, (m, valid, invalid) => (valid ? m : `\\\\${invalid}`));
       return JSON.parse(repaired);
     } catch { return null; }
   };
