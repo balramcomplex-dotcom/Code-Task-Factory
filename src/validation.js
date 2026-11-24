@@ -1,0 +1,184 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { execFile } = require('node:child_process');
+const { promisify } = require('node:util');
+const { query } = require('./db');
+const { loadValidationChecks } = require('./db-store');
+
+const exec = promisify(execFile);
+const ROOT = path.join(__dirname, '..');
+
+function digest(contents) { return `sha256:${crypto.createHash('sha256').update(contents).digest('hex')}`; }
+function safeName(value) { return String(value).replace(/[^a-zA-Z0-9._-]/g, '_'); }
+function render(value, variables) { return value.replace(/\{\{([^}]+)\}\}/g, (_, key) => variables[key] ?? ''); }
+
+async function executeDefinition(definition, variables, timeoutSeconds) {
+  const command = definition.command_json;
+  const args = (command.args || []).map(arg => render(arg, variables));
+  const started = Date.now();
+  try {
+    const result = await exec(command.file, args, { cwd: ROOT, timeout: timeoutSeconds * 1000, maxBuffer: 8 * 1024 * 1024 });
+    return { checkName: definition.check_name, command: [command.file, ...args].join(' '), expectedExitCode: definition.expected_exit_code, exitCode: 0, status: definition.expected_exit_code === 0 ? 'PASS' : 'FAIL', stdout: result.stdout || '', stderr: result.stderr || '', durationMs: Date.now() - started };
+  } catch (error) {
+    const exitCode = typeof error.code === 'number' ? error.code : 1;
+    return { checkName: definition.check_name, command: [command.file, ...args].join(' '), expectedExitCode: definition.expected_exit_code, exitCode, status: exitCode === definition.expected_exit_code ? 'PASS' : 'FAIL', stdout: error.stdout || '', stderr: error.stderr || error.message, durationMs: Date.now() - started };
+  }
+}
+
+async function writeEvidence(runId, taskId, suffix, contents) {
+  const file = path.join(ROOT, 'data', 'artifacts', runId, safeName(taskId), 'validation', `${suffix}.log`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, contents || '');
+  return { artifactId: `validation-artifact-${runId}-${safeName(taskId)}-${suffix}`, path: file, checksum: digest(contents || '') };
+}
+
+async function persistValidation(runId, task, profile, results) {
+  const taskDbId = `${runId}:${task.id}`;
+  const validationRunId = `validation-${runId}-${task.id}`;
+  const status = results.every(result => result.status === 'PASS') ? 'PASS' : 'FAIL';
+  await query('INSERT INTO validation_runs(validation_run_id, task_id, profile_id, status, environment_digest) VALUES($1,$2,$3,$4,$5) ON CONFLICT (validation_run_id) DO UPDATE SET status=EXCLUDED.status, environment_digest=EXCLUDED.environment_digest', [validationRunId, taskDbId, profile.profile_id, status, 'node-v22-local']);
+  const artifacts = [];
+  for (const [index, result] of results.entries()) {
+    const stdout = await writeEvidence(runId, task.id, `${index}-${safeName(result.checkName)}-stdout`, result.stdout);
+    const stderr = await writeEvidence(runId, task.id, `${index}-${safeName(result.checkName)}-stderr`, result.stderr);
+    artifacts.push(stdout, stderr);
+    await query('INSERT INTO artifacts(artifact_id, run_id, task_id, kind, path, checksum, metadata_json) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (artifact_id) DO NOTHING', [stdout.artifactId, runId, taskDbId, 'validation-stdout', stdout.path, stdout.checksum, JSON.stringify({ checkName: result.checkName })]);
+    await query('INSERT INTO artifacts(artifact_id, run_id, task_id, kind, path, checksum, metadata_json) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (artifact_id) DO NOTHING', [stderr.artifactId, runId, taskDbId, 'validation-stderr', stderr.path, stderr.checksum, JSON.stringify({ checkName: result.checkName })]);
+    await query('INSERT INTO validation_check_runs(check_run_id, validation_run_id, check_name, command, exit_code, status, stdout_artifact_id, stderr_artifact_id, duration_ms) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (check_run_id) DO UPDATE SET exit_code=EXCLUDED.exit_code, status=EXCLUDED.status, duration_ms=EXCLUDED.duration_ms', [`check-${validationRunId}-${result.checkName}`, validationRunId, result.checkName, result.command, result.exitCode, result.status, stdout.artifactId, stderr.artifactId, result.durationMs]);
+  }
+  return { validationRunId, status, checks: results, artifacts };
+}
+
+async function runTaskValidation(runId, task, profile, repository) {
+  const definitions = await loadValidationChecks(profile.profile_id);
+  const variables = { taskId: task.id, repositoryPath: repository.path };
+  const results = [];
+  for (const definition of definitions) results.push(await executeDefinition(definition, variables, profile.timeout_seconds));
+  return persistValidation(runId, task, profile, results);
+}
+
+async function execShellCheck(checkName, file, args, cwd, expectedExitCode, timeoutSeconds) {
+  const started = Date.now();
+  try {
+    const result = await exec(file, args, { cwd, timeout: timeoutSeconds * 1000, maxBuffer: 8 * 1024 * 1024 });
+    return { checkName, command: [file, ...args].join(' '), expectedExitCode, exitCode: 0, status: expectedExitCode === 0 ? 'PASS' : 'FAIL', stdout: result.stdout || '', stderr: result.stderr || '', durationMs: Date.now() - started };
+  } catch (error) {
+    const exitCode = typeof error.code === 'number' ? error.code : 1;
+    const passed = expectedExitCode === 'NON_ZERO' ? exitCode !== 0 : exitCode === expectedExitCode;
+    return { checkName, command: [file, ...args].join(' '), expectedExitCode: expectedExitCode === 'NON_ZERO' ? 1 : expectedExitCode, exitCode, status: passed ? 'PASS' : 'FAIL', stdout: error.stdout || '', stderr: error.stderr || error.message, durationMs: Date.now() - started };
+  }
+}
+
+function mutateSourceContent(source) {
+  if (/return\s+true\b/.test(source)) return source.replace(/return\s+true\b/, 'return false');
+  if (/return\s+false\b/.test(source)) return source.replace(/return\s+false\b/, 'return true');
+  if (/===/.test(source)) return source.replace(/===/, '!==');
+  if (/>=/.test(source)) return source.replace(/>=/, '<');
+  if (/<=/.test(source)) return source.replace(/<=/, '>');
+  return `${source}\n// FORGE_MUTANT_INJECTION\nthrow new Error('FORGE intentional mutant failure');\n`;
+}
+
+function detectTestRunnerCommand(repoPath, testFiles) {
+  const pkgPath = path.join(repoPath, 'package.json');
+  if (fs.existsSync(pkgPath)) {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+      const deps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
+      const testScript = String(pkg.scripts?.test || '');
+      if (deps.jest || testScript.includes('jest')) {
+        const localJest = path.join(repoPath, 'node_modules', '.bin', 'jest');
+        if (fs.existsSync(localJest)) return { bin: localJest, args: ['--runInBand', ...testFiles] };
+        return { bin: 'npx', args: ['--no-install', 'jest', '--runInBand', ...testFiles] };
+      }
+    } catch { /* fall through */ }
+  }
+  return { bin: process.execPath, args: ['--test', ...testFiles] };
+}
+
+async function runDynamicTaskValidation(runId, task, profile, repository) {
+  const timeout = profile?.timeout_seconds || 120;
+  const repoPath = path.resolve(repository.path);
+  const results = [];
+
+  // 1. Baseline Integrity (use verified clean intake baseline when available)
+  const baselineCmd = repository.baseline?.command || 'npm test';
+  const [baseBin, ...baseArgs] = baselineCmd.split(/\s+/);
+  if (repository.baseline && repository.baseline.status) {
+    results.push({
+      checkName: 'baseline_integrity',
+      command: baselineCmd,
+      expectedExitCode: 0,
+      exitCode: repository.baseline.exitCode ?? (repository.baseline.status === 'PASS' ? 0 : 1),
+      status: repository.baseline.status === 'PASS' ? 'PASS' : 'FAIL',
+      stdout: repository.baseline.stdout || 'Verified during Station 01 Intake.',
+      stderr: repository.baseline.stderr || '',
+      durationMs: repository.baseline.durationMs || 0
+    });
+  } else {
+    results.push(await execShellCheck('baseline_integrity', baseBin, baseArgs, repoPath, 0, timeout));
+  }
+
+  const testFiles = (task.testFiles || []).map(f => path.resolve(repoPath, f)).filter(f => fs.existsSync(f));
+  const implFiles = (task.implementationFiles || []).map(f => path.resolve(repoPath, f)).filter(f => fs.existsSync(f));
+  const runner = detectTestRunnerCommand(repoPath, testFiles);
+
+  // 2. Feature Discrimination (test suite must exist and fail against unmodified baseline)
+  if (!testFiles.length) {
+    results.push({ checkName: 'feature_discrimination', command: 'check materialized test files', expectedExitCode: 0, exitCode: 1, status: 'FAIL', stdout: '', stderr: 'No independent test files were materialized by the Test Designer.', durationMs: 0 });
+  } else if (!implFiles.length) {
+    results.push({ checkName: 'feature_discrimination', command: 'check materialized implementation files', expectedExitCode: 0, exitCode: 1, status: 'FAIL', stdout: '', stderr: 'No implementation files were materialized by the Solution Coder.', durationMs: 0 });
+  } else {
+    // Temporarily stash implementation files to verify tests fail on baseline, then restore
+    const backups = implFiles.map(file => ({ file, content: fs.readFileSync(file, 'utf8') }));
+    try {
+      for (const { file } of backups) fs.writeFileSync(file, 'module.exports = {};\n', 'utf8');
+      const disc = await execShellCheck('feature_discrimination', runner.bin, runner.args, repoPath, 'NON_ZERO', timeout);
+      results.push(disc);
+    } finally {
+      for (const { file, content } of backups) fs.writeFileSync(file, content, 'utf8');
+    }
+  }
+
+  // 3. Reference Solvability (independent tests must PASS against materialized reference solution)
+  if (!testFiles.length || !implFiles.length) {
+    results.push({ checkName: 'reference_solvability', command: `${runner.bin} ${runner.args.join(' ')}`, expectedExitCode: 0, exitCode: 1, status: 'FAIL', stdout: '', stderr: 'Cannot verify reference solvability without materialized implementation and test files.', durationMs: 0 });
+  } else {
+    const refCheck = await execShellCheck('reference_solvability', runner.bin, runner.args, repoPath, 0, timeout);
+    results.push(refCheck);
+  }
+
+  // 4. Regression Safety (existing baseline test suite must still PASS with implementation in place)
+  const regCheck = await execShellCheck('regression_safety', baseBin, baseArgs, repoPath, 0, timeout);
+  results.push(regCheck);
+
+  // 5. Mutation Sensitivity (tests must FAIL against an intentionally mutated implementation)
+  if (!testFiles.length || !implFiles.length) {
+    results.push({ checkName: 'mutation_sensitivity', command: `${runner.bin} ${runner.args.join(' ')} (mutant)`, expectedExitCode: 1, exitCode: 0, status: 'FAIL', stdout: '', stderr: 'Cannot verify mutation sensitivity without materialized implementation and test files.', durationMs: 0 });
+  } else {
+    const backups = implFiles.map(file => ({ file, content: fs.readFileSync(file, 'utf8') }));
+    try {
+      for (const { file, content } of backups) fs.writeFileSync(file, mutateSourceContent(content), 'utf8');
+      const mutCheck = await execShellCheck('mutation_sensitivity', runner.bin, runner.args, repoPath, 'NON_ZERO', timeout);
+      results.push(mutCheck);
+    } finally {
+      for (const { file, content } of backups) fs.writeFileSync(file, content, 'utf8');
+    }
+  }
+
+  return persistValidation(runId, task, profile, results);
+}
+
+async function appendOracleResult(runId, task, validation, oracle) {
+  const result = { checkName: 'harbor_oracle', command: oracle.command, expectedExitCode: 0, exitCode: oracle.exitCode, status: oracle.status === 'PASS' ? 'PASS' : 'FAIL', stdout: oracle.stdout || '', stderr: oracle.stderr || '', durationMs: oracle.durationMs || 0 };
+  const stdout = await writeEvidence(runId, task.id, 'harbor-oracle-stdout', result.stdout);
+  const stderr = await writeEvidence(runId, task.id, 'harbor-oracle-stderr', result.stderr);
+  await query('INSERT INTO artifacts(artifact_id, run_id, task_id, kind, path, checksum, metadata_json) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (artifact_id) DO NOTHING', [stdout.artifactId, runId, `${runId}:${task.id}`, 'validation-stdout', stdout.path, stdout.checksum, JSON.stringify({ checkName: result.checkName })]);
+  await query('INSERT INTO artifacts(artifact_id, run_id, task_id, kind, path, checksum, metadata_json) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (artifact_id) DO NOTHING', [stderr.artifactId, runId, `${runId}:${task.id}`, 'validation-stderr', stderr.path, stderr.checksum, JSON.stringify({ checkName: result.checkName })]);
+  await query('INSERT INTO validation_check_runs(check_run_id, validation_run_id, check_name, command, exit_code, status, stdout_artifact_id, stderr_artifact_id, duration_ms) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (check_run_id) DO UPDATE SET exit_code=EXCLUDED.exit_code, status=EXCLUDED.status, duration_ms=EXCLUDED.duration_ms', [`check-${validation.validationRunId}-harbor-oracle`, validation.validationRunId, result.checkName, result.command, result.exitCode, result.status, stdout.artifactId, stderr.artifactId, result.durationMs]);
+  const status = validation.status === 'PASS' && result.status === 'PASS' ? 'PASS' : 'FAIL';
+  await query('UPDATE validation_runs SET status = $2 WHERE validation_run_id = $1', [validation.validationRunId, status]);
+  return { ...validation, status, checks: [...validation.checks, result], artifacts: [...validation.artifacts, stdout, stderr] };
+}
+
+module.exports = { runTaskValidation, runDynamicTaskValidation, appendOracleResult };

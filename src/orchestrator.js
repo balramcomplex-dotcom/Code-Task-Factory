@@ -1,0 +1,1465 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const {
+  runDiscoveryPipeline,
+  runSpecificationPipeline,
+  runBuildPipeline,
+  normalizeConfig,
+  provider: resolveProvider
+} = require('./agents');
+const {
+  loadPolicyBundle,
+  loadTaskTemplates,
+  persistAgentRuns,
+  persistTaskCandidates,
+  persistDiscoveryProposals,
+  loadDiscoveryProposals,
+  persistTaskSpecifications,
+  persistPackageRecords
+} = require('./db-store');
+const { intakeRepository } = require('./repository-intake');
+const { runBaseline } = require('./baseline');
+const { buildTaskArtifacts, buildPackage } = require('./artifacts');
+const { runHarborOracle } = require('./oracle');
+const { runTaskValidation, runDynamicTaskValidation, appendOracleResult } = require('./validation');
+const { query } = require('./db');
+
+const ROOT = path.join(__dirname, '..');
+const DATA = path.join(ROOT, 'data');
+const RUNS_FILE = path.join(DATA, 'runs.json');
+fs.mkdirSync(DATA, { recursive: true });
+if (!fs.existsSync(RUNS_FILE)) fs.writeFileSync(RUNS_FILE, '[]');
+
+const STATIONS = [
+  { id: 'INTAKE', index: 1, code: '01', label: 'Intake', subtitle: 'Pin repository & verify baseline' },
+  { id: 'DISCOVERY', index: 2, code: '02', label: 'Discovery', subtitle: 'Analyze repo & approve proposals' },
+  { id: 'SPECIFY', index: 3, code: '03', label: 'Specify', subtitle: 'Freeze task specifications' },
+  { id: 'BUILD', index: 4, code: '04', label: 'Build', subtitle: 'Reference patch & independent tests' },
+  { id: 'VALIDATE', index: 5, code: '05', label: 'Validate', subtitle: '6-gate lab & Harbor Oracle' },
+  { id: 'PACKAGE', index: 6, code: '06', label: 'Package', subtitle: 'Harbor bundle & checksums' },
+  { id: 'EXPORT', index: 7, code: '07', label: 'Export', subtitle: 'Submission scorecard & artifacts' }
+];
+
+const STATION_IDS = STATIONS.map(s => s.id);
+const activeControllers = new Map();
+
+function readRawRuns() {
+  try {
+    return JSON.parse(fs.readFileSync(RUNS_FILE, 'utf8'));
+  } catch {
+    return [];
+  }
+}
+
+function writeRawRuns(runs) {
+  fs.writeFileSync(RUNS_FILE, JSON.stringify(runs, null, 2));
+}
+
+function updateRun(runId, mutator) {
+  const runs = readRawRuns();
+  const run = runs.find(item => item.id === runId);
+  if (!run) return null;
+  mutator(run);
+  run.updatedAt = new Date().toISOString();
+  writeRawRuns(runs);
+  return enrichRun(run);
+}
+
+function getRun(runId) {
+  const run = readRawRuns().find(item => item.id === runId);
+  return run ? enrichRun(run) : null;
+}
+
+function listRuns() {
+  return readRawRuns().map(enrichRun);
+}
+
+function isCancelled(runId) {
+  const run = readRawRuns().find(item => item.id === runId);
+  return !run || run.status === 'CANCELLED';
+}
+
+function pushEvent(run, event) {
+  const entry = { at: new Date().toISOString(), ...event };
+  run.events = [...(run.events || []), entry];
+  run.logs = [...(run.logs || []), entry];
+  return entry;
+}
+
+function createBlocker({
+  station,
+  code = 'STAGE_BLOCKED',
+  severity = 'BLOCKED',
+  policyRule = 'failure-default-v1',
+  title,
+  cause,
+  command = null,
+  exitCode = null,
+  logs = '',
+  taskId = null,
+  allowedActions = ['RETRY_STAGE', 'DISMISS_ALERT']
+}) {
+  return {
+    id: `alert-${Date.now().toString(36)}-${crypto.randomBytes(2).toString('hex')}`,
+    at: new Date().toISOString(),
+    station,
+    code,
+    severity,
+    policyRule,
+    title: title || `${station} stage blocked`,
+    cause: cause || 'An execution gate failed and halted the state machine.',
+    command,
+    exitCode,
+    logs: String(logs || '').slice(-4000),
+    taskId,
+    allowedActions,
+    dismissed: false
+  };
+}
+
+function emitBlocker(runId, blockerInput) {
+  const blocker = createBlocker(blockerInput);
+  return updateRun(runId, run => {
+    run.status = blocker.severity === 'PARTIAL' ? 'PARTIAL' : 'BLOCKED';
+    run.stage = blocker.station;
+    run.failureReason = blocker.cause;
+    run.activeBlocker = blocker;
+    run.alerts = [...(run.alerts || []), blocker];
+    pushEvent(run, {
+      type: 'ALERT',
+      stage: blocker.station,
+      status: blocker.severity,
+      message: `${blocker.title}: ${blocker.cause}`,
+      alert: blocker
+    });
+  });
+}
+
+async function taskStateId(name) {
+  const result = await query(
+    'SELECT state_id FROM state_definitions WHERE entity_type = $1 AND name = $2 LIMIT 1',
+    ['task', name]
+  );
+  if (!result.rows[0]) return null;
+  return result.rows[0].state_id;
+}
+
+function inferCurrentStation(run) {
+  if (!run) return 'INTAKE';
+  if (run.currentStation && STATION_IDS.includes(run.currentStation)) return run.currentStation;
+  const stage = String(run.stage || '').toUpperCase();
+  const status = String(run.status || '').toUpperCase();
+  if (status === 'ACCEPTED' || status === 'PARTIAL' || stage === 'COMPLETE' || stage === 'EXPORT') return 'EXPORT';
+  if (stage === 'PACKAGING' || stage === 'PACKAGE') return 'PACKAGE';
+  if (stage === 'VALIDATING' || stage === 'VALIDATE' || status === 'VALIDATED' || status === 'QUARANTINED') return 'VALIDATE';
+  if (stage === 'CODING' || stage === 'TESTING' || stage === 'BUILD') return 'BUILD';
+  if (stage === 'SPECIFYING' || stage === 'SPECIFY' || status === 'READY_FOR_CODING' || status === 'TASKS_CREATED') return 'SPECIFY';
+  if (stage === 'ANALYZING' || stage === 'PLANNING' || stage === 'AWAITING_APPROVAL' || stage === 'DISCOVERY' || status === 'AWAITING_APPROVAL') return 'DISCOVERY';
+  return 'INTAKE';
+}
+
+function computeMachineState(run) {
+  const executionMode = run.executionMode === 'step_by_step' ? 'step_by_step' : 'auto_pilot';
+  const currentStation = inferCurrentStation(run);
+  const currentIdx = STATION_IDS.indexOf(currentStation);
+  const isRunning = run.status === 'RUNNING';
+  const isCancelledRun = run.status === 'CANCELLED';
+  const isBlocked = run.status === 'BLOCKED' || run.status === 'FAILED' || Boolean(run.activeBlocker && !run.activeBlocker.dismissed);
+
+  const baselinePassed = run.repository?.baseline?.status === 'PASS';
+  const proposals = run.proposals || [];
+  const approvedProposals = proposals.filter(p => p.state === 'APPROVED');
+  const tasks = run.tasks || [];
+  const specsReady = tasks.length > 0 && tasks.every(t => Boolean(t.specification || (t.requirements && t.requirements.length && ['SPECIFIED', 'READY_FOR_CODING', 'CODING', 'TESTING', 'VALIDATED', 'ACCEPTED', 'REJECTED', 'QUARANTINED'].includes(t.status))));
+  const buildReady = tasks.length > 0 && tasks.every(t => Boolean((t.artifacts && t.artifacts.length) || (t.implementationFiles && t.implementationFiles.length)));
+  const validatedTasks = tasks.filter(t => t.validation && (Array.isArray(t.validation.checks) ? t.validation.checks.length > 0 : Boolean(t.validation.status)));
+  const acceptedTasks = tasks.filter(t => t.status === 'ACCEPTED' || t.status === 'VALIDATED');
+  const packageReady = Boolean(run.package && run.package.path);
+  const exported = run.status === 'ACCEPTED' || run.status === 'PARTIAL' || currentStation === 'EXPORT';
+
+  const completionMap = {
+    INTAKE: baselinePassed,
+    DISCOVERY: approvedProposals.length > 0 && tasks.length > 0 && run.status !== 'AWAITING_APPROVAL',
+    SPECIFY: specsReady && currentIdx > 2,
+    BUILD: buildReady && currentIdx > 3,
+    VALIDATE: validatedTasks.length > 0 && currentIdx > 4,
+    PACKAGE: packageReady && currentIdx > 5,
+    EXPORT: exported && !isRunning
+  };
+
+  const stationSummaries = {
+    INTAKE: baselinePassed ? `${String(run.repository?.sourceCommit || '').slice(0, 8)} · Baseline PASS` : (run.repository?.baseline?.status === 'FAIL' ? 'Baseline FAIL' : 'Pending intake'),
+    DISCOVERY: proposals.length ? `${approvedProposals.length}/${proposals.length} approved` : 'Awaiting analysis',
+    SPECIFY: tasks.length ? `${tasks.filter(t => t.specification || t.status !== 'PROPOSED').length}/${tasks.length} specs frozen` : 'Locked',
+    BUILD: tasks.length ? `${tasks.filter(t => (t.artifacts?.length || 0) > 0 || (t.implementationFiles?.length || 0) > 0).length}/${tasks.length} built` : 'Locked',
+    VALIDATE: validatedTasks.length ? `${acceptedTasks.length}/${tasks.length} passed · Oracle ${run.oracle?.status || 'PENDING'}` : 'Locked',
+    PACKAGE: packageReady ? `${run.package.taskPackages?.length || acceptedTasks.length} Harbor bundles` : 'Locked',
+    EXPORT: exported ? `${run.status} (${acceptedTasks.length}/${run.targetAccepted || 5})` : 'Locked'
+  };
+
+  const stations = STATIONS.map((station, idx) => {
+    let status = 'LOCKED';
+    if (isCancelledRun && idx >= currentIdx) {
+      status = idx === currentIdx ? 'FAILED' : 'LOCKED';
+    } else if (idx < currentIdx) {
+      status = 'PASSED';
+    } else if (idx === currentIdx) {
+      if (isRunning) status = 'RUNNING';
+      else if (run.status === 'BLOCKED' || run.status === 'FAILED') status = 'BLOCKED';
+      else if (station.id === 'EXPORT' && (run.status === 'ACCEPTED' || run.status === 'PARTIAL')) status = run.status === 'ACCEPTED' ? 'PASSED' : 'BLOCKED';
+      else if (station.id === 'DISCOVERY' && run.status === 'AWAITING_APPROVAL') status = 'ACTION_REQUIRED';
+      else if (station.id === 'VALIDATE' && run.status === 'QUARANTINED') status = 'BLOCKED';
+      else status = 'ACTION_REQUIRED';
+    } else if (completionMap[station.id]) {
+      status = 'PASSED';
+    }
+    return {
+      ...station,
+      status,
+      summary: stationSummaries[station.id],
+      inspectable: status === 'PASSED' || idx <= currentIdx
+    };
+  });
+
+  // Compute exit gates and CTA for the current station
+  let gates = [];
+  let canAdvance = false;
+  let nextStation = currentIdx < STATIONS.length - 1 ? STATIONS[currentIdx + 1].id : null;
+  let nextActionLabel = 'Next Station →';
+
+  if (currentStation === 'INTAKE') {
+    gates = [
+      { label: 'Repository pinned', passed: Boolean(run.repository?.sourceCommit), detail: run.repository?.sourceCommit || 'pending' },
+      { label: 'Baseline tests PASS', passed: baselinePassed, detail: run.repository?.baseline?.status || 'pending' }
+    ];
+    canAdvance = baselinePassed && !isRunning;
+    nextActionLabel = 'Start Discovery →';
+  } else if (currentStation === 'DISCOVERY') {
+    gates = [
+      { label: 'Repository profiled', passed: proposals.length > 0, detail: `${proposals.length} proposals` },
+      { label: 'Proposals approved', passed: approvedProposals.length > 0, detail: `${approvedProposals.length} selected (target ${run.targetAccepted || 5})` }
+    ];
+    canAdvance = approvedProposals.length > 0 && !isRunning;
+    nextActionLabel = executionMode === 'auto_pilot' ? 'Freeze & Run Auto-Pilot →' : 'Freeze & Generate Specs →';
+  } else if (currentStation === 'SPECIFY') {
+    gates = [
+      { label: 'Approved tasks frozen', passed: tasks.length > 0, detail: `${tasks.length} tasks` },
+      { label: 'Specifications generated', passed: specsReady, detail: specsReady ? 'All specs ready' : 'Pending' }
+    ];
+    canAdvance = !isRunning && tasks.length > 0;
+    nextActionLabel = specsReady ? 'Proceed to Build →' : 'Generate Specifications →';
+  } else if (currentStation === 'BUILD') {
+    gates = [
+      { label: 'Reference patches created', passed: buildReady, detail: buildReady ? 'Materialized' : 'Pending' },
+      { label: 'Independent tests created', passed: buildReady, detail: 'Reference hidden' }
+    ];
+    canAdvance = !isRunning && tasks.length > 0;
+    nextActionLabel = buildReady ? 'Enter Validation Lab →' : 'Build Code & Tests →';
+  } else if (currentStation === 'VALIDATE') {
+    const allValidated = validatedTasks.length === tasks.length && tasks.length > 0;
+    const anyAccepted = acceptedTasks.length > 0;
+    const oracleDone = Boolean(run.oracle && run.oracle.status);
+    gates = [
+      { label: 'Task validation gates', passed: allValidated && acceptedTasks.length === tasks.length, detail: `${acceptedTasks.length}/${tasks.length} passing` },
+      { label: 'Harbor Oracle', passed: run.oracle?.status === 'PASS', detail: run.oracle?.status || 'PENDING' }
+    ];
+    canAdvance = !isRunning && (!allValidated || anyAccepted);
+    nextActionLabel = !allValidated ? 'Run 6-Gate Validation →' : (oracleDone && anyAccepted ? 'Build Harbor Package →' : 'Re-run Validation →');
+  } else if (currentStation === 'PACKAGE') {
+    gates = [
+      { label: 'Harbor manifest built', passed: packageReady, detail: packageReady ? 'SHA-256 verified' : 'Pending' },
+      { label: 'Task packages exported', passed: packageReady, detail: `${run.package?.taskPackages?.length || 0} bundles` }
+    ];
+    canAdvance = !isRunning;
+    nextActionLabel = packageReady ? 'Finalize Submission →' : 'Build Harbor Package →';
+  } else if (currentStation === 'EXPORT') {
+    gates = [
+      { label: 'Accepted tasks', passed: acceptedTasks.length >= (run.targetAccepted || 5), detail: `${acceptedTasks.length}/${run.targetAccepted || 5}` },
+      { label: 'Package checksums', passed: packageReady, detail: run.package?.checksum ? run.package.checksum.slice(0, 18) : 'none' }
+    ];
+    canAdvance = false;
+    nextStation = null;
+    nextActionLabel = 'Completed';
+  }
+
+  return {
+    executionMode,
+    currentStation,
+    stations,
+    gates,
+    canAdvance: canAdvance && !isCancelledRun,
+    nextStation,
+    nextActionLabel,
+    isRunning,
+    isBlocked,
+    activeBlocker: run.activeBlocker || null,
+    allowedActions: run.activeBlocker?.allowedActions || []
+  };
+}
+
+function enrichRun(run) {
+  if (!run) return run;
+  return { ...run, machine: computeMachineState(run) };
+}
+
+function isFixtureRepo(repository) {
+  if (!repository?.path) return false;
+  return path.resolve(repository.path).endsWith(`${path.sep}fixture-repo`) || repository.source === 'fixture-repo';
+}
+
+function extractFileEntries(output) {
+  if (!output || typeof output !== 'object') return [];
+  const entries = [];
+  if (Array.isArray(output.files)) entries.push(...output.files);
+  if (output.fileContents && typeof output.fileContents === 'object') {
+    for (const [filePath, content] of Object.entries(output.fileContents)) {
+      entries.push({ path: filePath, content });
+    }
+  }
+  for (const collection of [output.patches, output.suites, output.tasks]) {
+    if (!Array.isArray(collection)) continue;
+    for (const item of collection) {
+      if (Array.isArray(item?.files)) entries.push(...item.files);
+      if (typeof item?.path === 'string' && typeof item?.content === 'string') entries.push(item);
+    }
+  }
+  return entries.filter(f => f && typeof f.path === 'string' && typeof f.content === 'string' && f.content.trim().length > 0);
+}
+
+function isCommonJsRepo(repoPath) {
+  const pkgPath = path.join(repoPath, 'package.json');
+  if (!fs.existsSync(pkgPath)) return true;
+  try {
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    return pkg.type !== 'module';
+  } catch {
+    return true;
+  }
+}
+
+function normalizeToCommonJs(code) {
+  let out = String(code || '');
+  // Strip redundant Jest global imports (describe, it, test, expect, jest, beforeEach, afterEach)
+  out = out.replace(/^\s*import\s+\{[^}]*\}\s+from\s+['"](?:jest|@jest\/globals)['"];?\s*$/gm, '');
+  // Named imports: import { a, b as c } from 'mod';
+  out = out.replace(/^\s*import\s+\{([^}]+)\}\s+from\s+['"]([^'"]+)['"];?/gm, (_, names, mod) => {
+    const mapped = names.replace(/\bas\b/g, ':');
+    return `const {${mapped}} = require('${mod}');`;
+  });
+  // Namespace imports: import * as x from 'mod';
+  out = out.replace(/^\s*import\s+\*\s+as\s+(\w+)\s+from\s+['"]([^'"]+)['"];?/gm, (_, name, mod) => `const ${name} = require('${mod}');`);
+  // Default imports: import x from 'mod';
+  out = out.replace(/^\s*import\s+(\w+)\s+from\s+['"]([^'"]+)['"];?/gm, (_, name, mod) => `const ${name} = require('${mod}');`);
+  // export default
+  out = out.replace(/^\s*export\s+default\s+/gm, 'module.exports = ');
+  // export const/let/var/function/async function
+  const exportedNames = [];
+  out = out.replace(/^\s*export\s+(async\s+function|function|const|let|var|class)\s+(\w+)/gm, (_, decl, name) => {
+    exportedNames.push(name);
+    return `${decl} ${name}`;
+  });
+  if (exportedNames.length && !/module\.exports\s*=/.test(out)) {
+    out += `\nmodule.exports = { ${exportedNames.join(', ')} };\n`;
+  }
+  return out;
+}
+
+function materializeAgentOutput(run, output) {
+  const root = path.resolve(run.repository.path);
+  const cjs = isCommonJsRepo(root);
+  const files = extractFileEntries(output);
+  const written = [];
+  for (const file of files) {
+    const cleaned = file.path.startsWith(`${root}${path.sep}`) ? path.relative(root, file.path) : file.path.replace(/^\/+/, '');
+    const target = path.resolve(root, cleaned);
+    if (!(target === root || target.startsWith(`${root}${path.sep}`))) {
+      throw new Error(`Generated file escapes repository root: ${file.path}`);
+    }
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    const content = cjs && /\.(js|cjs)$/.test(target) ? normalizeToCommonJs(file.content) : file.content;
+    fs.writeFileSync(target, content, 'utf8');
+    written.push(path.relative(root, target));
+  }
+  return written;
+}
+
+function ensureArtifactChecksums(run) {
+  for (const task of run.tasks || []) {
+    task.artifacts = (task.artifacts || []).map(artifact => {
+      if (artifact.checksum || !artifact.path || !fs.existsSync(artifact.path)) return artifact;
+      return {
+        ...artifact,
+        checksum: `sha256:${crypto.createHash('sha256').update(fs.readFileSync(artifact.path)).digest('hex')}`
+      };
+    });
+  }
+}
+
+// ============================================================================
+// ORCHESTRATOR STAGE EXECUTORS
+// ============================================================================
+
+async function startRun(input = {}) {
+  const { policy, validationProfile } = await loadPolicyBundle();
+  const runId = `run-${Date.now().toString(36)}`;
+  const executionMode = input.executionMode === 'step_by_step' ? 'step_by_step' : 'auto_pilot';
+  const llmConfig = normalizeConfig(input.llm || {});
+  const resolvedProvider = resolveProvider(llmConfig);
+
+  let repository;
+  try {
+    repository = await intakeRepository(input, runId);
+  } catch (error) {
+    const failedRun = {
+      id: runId,
+      status: 'BLOCKED',
+      stage: 'INTAKE',
+      currentStation: 'INTAKE',
+      executionMode,
+      createdAt: new Date().toISOString(),
+      repository: { source: input.repository_url || input.local_path || 'unknown', sourceCommit: null, baseline: { status: 'FAIL' } },
+      policyId: policy.policy_id,
+      validationProfileId: validationProfile.profile_id,
+      validationProfile: validationProfile.name,
+      targetAccepted: input.targetAccepted || policy.config_json.targetAccepted,
+      candidateBudget: policy.config_json.candidateBudget,
+      maxRepairAttempts: policy.config_json.maxRepairAttempts,
+      difficultyDistribution: policy.config_json.difficulty,
+      llm: { provider: resolvedProvider, model: llmConfig.model, configured: resolvedProvider !== 'local-contract' },
+      events: [],
+      logs: [],
+      proposals: [],
+      tasks: [],
+      accepted: 0,
+      rejected: 0,
+      alerts: []
+    };
+    const blocker = createBlocker({
+      station: 'INTAKE',
+      code: 'REPOSITORY_INACCESSIBLE',
+      policyRule: 'failure-default-v1 (repositoryInaccessible -> FAIL_RUN)',
+      title: 'Repository Intake Failed',
+      cause: error.message,
+      logs: error.stack || error.message,
+      allowedActions: ['DISMISS_ALERT']
+    });
+    failedRun.activeBlocker = blocker;
+    failedRun.alerts = [blocker];
+    failedRun.failureReason = error.message;
+    pushEvent(failedRun, { type: 'ALERT', stage: 'INTAKE', status: 'BLOCKED', message: error.message, alert: blocker });
+    const runs = readRawRuns();
+    runs.unshift(failedRun);
+    writeRawRuns(runs);
+    return enrichRun(failedRun);
+  }
+
+  const baseline = await runBaseline(repository);
+  repository.baseline = baseline;
+
+  const stateId = (await taskStateId('PROPOSED')) || 'task-proposed';
+  await query(
+    'INSERT INTO factory_runs(run_id, repository_id, state_id, policy_id, validation_profile_id, config_json) VALUES($1,$2,$3,$4,$5,$6)',
+    [
+      runId,
+      repository.repositoryId,
+      stateId,
+      policy.policy_id,
+      validationProfile.profile_id,
+      JSON.stringify({
+        ...input,
+        executionMode,
+        llm: { provider: llmConfig.provider, model: llmConfig.model, endpoint: llmConfig.endpoint, keyProvided: Boolean(llmConfig.apiKey) }
+      })
+    ]
+  );
+
+  const run = {
+    id: runId,
+    status: baseline.status === 'PASS' ? 'RUNNING' : 'BLOCKED',
+    stage: baseline.status === 'PASS' ? 'DISCOVERY' : 'INTAKE',
+    currentStation: baseline.status === 'PASS' ? 'DISCOVERY' : 'INTAKE',
+    executionMode,
+    createdAt: new Date().toISOString(),
+    repository,
+    policyId: policy.policy_id,
+    validationProfileId: validationProfile.profile_id,
+    validationProfile: validationProfile.name,
+    validationChecks: validationProfile.checks_json,
+    targetAccepted: input.targetAccepted || policy.config_json.targetAccepted,
+    candidateBudget: policy.config_json.candidateBudget,
+    maxRepairAttempts: policy.config_json.maxRepairAttempts,
+    difficultyDistribution: policy.config_json.difficulty,
+    llm: {
+      provider: resolvedProvider,
+      model: llmConfig.model,
+      endpoint: llmConfig.endpoint,
+      configured: resolvedProvider !== 'local-contract'
+    },
+    events: [
+      { stage: 'INTAKE', status: 'COMPLETED', message: `Pinned ${repository.sourceCommit}`, at: new Date().toISOString() },
+      { stage: 'INTAKE', status: baseline.status === 'PASS' ? 'COMPLETED' : 'FAILED', message: `Baseline ${baseline.status}: ${baseline.command}`, at: new Date().toISOString() }
+    ],
+    logs: [
+      { stage: 'INTAKE', status: 'COMPLETED', message: `Pinned ${repository.sourceCommit}`, at: new Date().toISOString() },
+      { stage: 'INTAKE', status: baseline.status === 'PASS' ? 'COMPLETED' : 'FAILED', message: `Baseline ${baseline.status}: ${baseline.command}`, at: new Date().toISOString() }
+    ],
+    proposals: [],
+    tasks: [],
+    accepted: 0,
+    rejected: 0,
+    alerts: [],
+    activeBlocker: null
+  };
+
+  if (baseline.status !== 'PASS') {
+    const blocker = createBlocker({
+      station: 'INTAKE',
+      code: 'BASELINE_FAILURE',
+      policyRule: 'failure-default-v1 (baselineFailure -> BLOCK)',
+      title: 'Baseline Test Suite Failed',
+      cause: `Baseline command exited with code ${baseline.exitCode}. Repository must pass its own tests before generating tasks.`,
+      command: baseline.command,
+      exitCode: baseline.exitCode,
+      logs: [baseline.stdout, baseline.stderr].filter(Boolean).join('\n'),
+      allowedActions: ['RETRY_STAGE', 'DISMISS_ALERT']
+    });
+    run.activeBlocker = blocker;
+    run.alerts = [blocker];
+    run.failureReason = blocker.cause;
+    pushEvent(run, { type: 'ALERT', stage: 'INTAKE', status: 'BLOCKED', message: blocker.cause, alert: blocker });
+    const runs = readRawRuns();
+    runs.unshift(run);
+    writeRawRuns(runs);
+    return enrichRun(run);
+  }
+
+  const runs = readRawRuns();
+  runs.unshift(run);
+  writeRawRuns(runs);
+
+  if (executionMode === 'auto_pilot') {
+    runDiscoveryStage(runId, llmConfig).catch(err => handleStageFailure(runId, 'DISCOVERY', err));
+  } else {
+    updateRun(runId, r => {
+      r.status = 'READY';
+      r.stage = 'INTAKE';
+      r.currentStation = 'INTAKE';
+    });
+  }
+
+  return getRun(runId);
+}
+
+async function runDiscoveryStage(runId, configuredLlm = {}) {
+  const initial = getRun(runId);
+  if (!initial || isCancelled(runId)) return initial;
+  const controller = new AbortController();
+  activeControllers.set(runId, controller);
+
+  const llmConfig = normalizeConfig(configuredLlm.provider ? configuredLlm : initial.llm || {});
+  const resolvedProvider = resolveProvider(llmConfig);
+  const { policy } = await loadPolicyBundle();
+
+  updateRun(runId, run => {
+    run.status = 'RUNNING';
+    run.stage = 'ANALYZING';
+    run.currentStation = 'DISCOVERY';
+    run.activeBlocker = null;
+    pushEvent(run, {
+      stage: 'DISCOVERY',
+      status: 'RUNNING',
+      message: `Analyzing repository with ${resolvedProvider} (${llmConfig.model})`
+    });
+  });
+
+  const recordProgress = update => {
+    updateRun(runId, run => {
+      run.stage = update.stage || 'ANALYZING';
+      pushEvent(run, update);
+    });
+  };
+
+  try {
+    let result;
+    let proposals;
+
+    if (resolvedProvider === 'local-contract' && isFixtureRepo(initial.repository)) {
+      const templates = await loadTaskTemplates();
+      result = await runDiscoveryPipeline(initial.repository, policy, { ...llmConfig, provider: 'local-contract' }, recordProgress, controller.signal);
+      proposals = templates.map(tpl => ({
+        id: tpl.id,
+        taskId: tpl.id,
+        templateId: tpl.id,
+        family: tpl.family,
+        difficulty: tpl.difficulty,
+        title: tpl.title,
+        summary: tpl.summary,
+        requirements: tpl.requirements || [],
+        checks: tpl.checks || [],
+        rationale: `Grounded in fixture-repo contract (${tpl.family}) with deterministic baseline, reference, and mutant suites.`,
+        sourceFiles: [tpl.solutionPath, tpl.testPath].filter(Boolean),
+        solutionPath: tpl.solutionPath,
+        testPath: tpl.testPath,
+        baselinePath: tpl.baselinePath,
+        mutantPath: tpl.mutantPath,
+        state: 'PROPOSED'
+      }));
+    } else {
+      result = await runDiscoveryPipeline(initial.repository, policy, llmConfig, recordProgress, controller.signal);
+      proposals = (result.proposals || []).map(p => ({ ...p, state: p.state || 'PROPOSED' }));
+    }
+
+    if (isCancelled(runId)) return getRun(runId);
+
+    const agents = [result.analyst, result.planner].filter(Boolean);
+    await persistAgentRuns(runId, agents);
+    await persistDiscoveryProposals(runId, proposals);
+
+    return updateRun(runId, run => {
+      run.agents = agents;
+      run.proposals = proposals;
+      run.candidates = Math.max(proposals.length, policy.config_json.candidateBudget || proposals.length);
+      run.status = 'AWAITING_APPROVAL';
+      run.stage = 'AWAITING_APPROVAL';
+      run.currentStation = 'DISCOVERY';
+      run.llm = {
+        ...run.llm,
+        provider: result.provider,
+        model: result.model,
+        configured: result.provider !== 'local-contract'
+      };
+      pushEvent(run, {
+        stage: 'DISCOVERY',
+        status: 'AWAITING_APPROVAL',
+        message: `${proposals.length} repository opportunities ready for operator review`
+      });
+    });
+  } catch (error) {
+    return handleStageFailure(runId, 'DISCOVERY', error, {
+      code: 'DISCOVERY_FAILED',
+      policyRule: 'failure-default-v1',
+      allowedActions: ['RETRY_STAGE', 'DISMISS_ALERT']
+    });
+  } finally {
+    activeControllers.delete(runId);
+  }
+}
+
+async function decideProposals(runId, decisions = []) {
+  const existing = getRun(runId);
+  if (!existing) throw new Error('Run not found');
+  const proposals = existing.proposals || (await loadDiscoveryProposals(runId));
+  const byId = new Map(proposals.map(p => [p.id, { ...p }]));
+
+  for (const decision of decisions) {
+    if (!byId.has(decision.proposalId)) throw new Error(`Proposal not found: ${decision.proposalId}`);
+    if (!['APPROVED', 'REJECTED', 'PROPOSED'].includes(decision.state)) {
+      throw new Error('Decision must be APPROVED, REJECTED, or PROPOSED');
+    }
+    await query('UPDATE discovery_proposals SET state=$1 WHERE run_id=$2 AND proposal_id=$3', [
+      decision.state,
+      runId,
+      decision.proposalId
+    ]);
+    byId.get(decision.proposalId).state = decision.state;
+  }
+
+  const updatedProposals = [...byId.values()];
+  const approved = updatedProposals
+    .filter(p => p.state === 'APPROVED')
+    .map((p, index) => ({
+      id: p.templateId || p.taskId || `TASK-${String(index + 1).padStart(3, '0')}`,
+      displayId: p.displayId || `TASK-${String(index + 1).padStart(3, '0')}`,
+      runId,
+      proposalId: p.id,
+      templateId: p.templateId || null,
+      family: p.family,
+      difficulty: p.difficulty,
+      title: p.title,
+      summary: p.summary,
+      requirements: p.requirements || [],
+      checks: p.checks || [],
+      sourceFiles: p.sourceFiles || [],
+      solutionPath: p.solutionPath || null,
+      testPath: p.testPath || null,
+      baselinePath: p.baselinePath || null,
+      mutantPath: p.mutantPath || null,
+      status: 'PROPOSED'
+    }));
+
+  const { policy } = await loadPolicyBundle();
+  if (approved.length) {
+    await persistTaskCandidates(runId, approved, Math.max(approved.length, policy.config_json.candidateBudget || approved.length));
+  }
+
+  return updateRun(runId, run => {
+    run.proposals = updatedProposals;
+    run.tasks = approved;
+    run.rejectedCandidates = updatedProposals.filter(p => p.state === 'REJECTED').map(p => p.id);
+    const states = updatedProposals.map(p => p.state || 'PROPOSED');
+    if (states.length && states.every(s => s === 'REJECTED')) {
+      run.status = 'REJECTED';
+      run.stage = 'REJECTED';
+    } else if (approved.length > 0 && states.every(s => s !== 'PROPOSED')) {
+      run.status = 'TASKS_CREATED';
+      run.stage = 'DISCOVERY';
+    } else {
+      run.status = 'AWAITING_APPROVAL';
+      run.stage = 'AWAITING_APPROVAL';
+    }
+    run.currentStation = 'DISCOVERY';
+    pushEvent(run, {
+      stage: 'DISCOVERY',
+      status: run.status,
+      message: `${decisions.length} proposal decision(s) recorded; ${approved.length} task(s) queued`
+    });
+  });
+}
+
+async function runSpecifyStage(runId, configuredLlm = {}) {
+  const initial = getRun(runId);
+  if (!initial || isCancelled(runId)) return initial;
+  const tasks = (initial.tasks || []).filter(t =>
+    (initial.proposals || []).some(p => p.id === t.proposalId && p.state === 'APPROVED') || !initial.proposals?.length
+  );
+  if (!tasks.length) {
+    return emitBlocker(runId, {
+      station: 'DISCOVERY',
+      code: 'NO_APPROVED_TASKS',
+      title: 'No Approved Proposals',
+      cause: 'Approve at least one proposal before advancing to Specification.',
+      allowedActions: ['DISMISS_ALERT']
+    });
+  }
+
+  const controller = new AbortController();
+  activeControllers.set(runId, controller);
+  const llmConfig = normalizeConfig(configuredLlm.provider ? configuredLlm : initial.llm || {});
+
+  updateRun(runId, run => {
+    run.status = 'RUNNING';
+    run.stage = 'SPECIFYING';
+    run.currentStation = 'SPECIFY';
+    run.activeBlocker = null;
+    pushEvent(run, {
+      stage: 'SPECIFYING',
+      status: 'RUNNING',
+      message: `Generating frozen specifications for ${tasks.length} approved task(s)`
+    });
+  });
+
+  const recordProgress = update => {
+    updateRun(runId, run => {
+      run.stage = update.stage || 'SPECIFYING';
+      pushEvent(run, update);
+    });
+  };
+
+  try {
+    const result = await runSpecificationPipeline(initial.repository, tasks, llmConfig, recordProgress, controller.signal);
+    if (isCancelled(runId)) return getRun(runId);
+
+    await persistAgentRuns(runId, result.agents);
+    await persistTaskSpecifications(runId, result.specifications.map(item => item.output));
+    const byTask = new Map(result.specifications.map(item => [item.output.taskId, item.output]));
+
+    const specifiedTasks = tasks.map(task => {
+      const spec = byTask.get(task.id) || {
+        taskId: task.id,
+        title: task.title,
+        requirements: task.requirements || [],
+        acceptanceCriteria: task.checks || []
+      };
+      const reqs = Array.isArray(spec.requirements) && spec.requirements.length ? spec.requirements : (task.requirements || []);
+      const criteria = Array.isArray(spec.acceptanceCriteria) && spec.acceptanceCriteria.length ? spec.acceptanceCriteria : (task.checks || []);
+      return {
+        ...task,
+        requirements: reqs,
+        checks: criteria,
+        specification: { ...spec, requirements: reqs, acceptanceCriteria: criteria },
+        status: reqs.length && criteria.length ? 'SPECIFIED' : 'PROPOSED'
+      };
+    });
+
+    const incomplete = specifiedTasks.filter(t => !t.requirements.length || !t.checks.length);
+
+    const updated = updateRun(runId, run => {
+      run.tasks = specifiedTasks;
+      run.agents = [...(run.agents || []), ...result.agents];
+      run.status = incomplete.length ? 'BLOCKED' : 'READY_FOR_CODING';
+      run.stage = 'SPECIFYING';
+      run.currentStation = 'SPECIFY';
+      pushEvent(run, {
+        stage: 'SPECIFYING',
+        status: incomplete.length ? 'FAILED' : 'COMPLETED',
+        message: incomplete.length
+          ? `Specification gate blocked: ${incomplete.map(t => t.displayId || t.id).join(', ')} missing requirements or acceptance criteria`
+          : `${specifiedTasks.length} task specification(s) frozen`
+      });
+    });
+
+    if (incomplete.length) {
+      return emitBlocker(runId, {
+        station: 'SPECIFY',
+        code: 'INCOMPLETE_SPECIFICATION',
+        policyRule: 'factory-strict-v1 (non-empty requirements & acceptance criteria required)',
+        title: 'Incomplete Task Specifications Blocked',
+        cause: `${incomplete.map(t => t.displayId || t.id).join(', ')} returned empty requirements or acceptance criteria. Specifications must be complete before entering Build.`,
+        logs: JSON.stringify(incomplete.map(t => ({ taskId: t.displayId || t.id, specification: t.specification })), null, 2),
+        allowedActions: ['RETRY_STAGE', 'DISMISS_ALERT']
+      });
+    }
+
+    return updated;
+  } catch (error) {
+    return handleStageFailure(runId, 'SPECIFY', error, {
+      code: 'SPECIFICATION_FAILED',
+      allowedActions: ['RETRY_STAGE', 'DISMISS_ALERT']
+    });
+  } finally {
+    activeControllers.delete(runId);
+  }
+}
+
+async function runBuildStage(runId, configuredLlm = {}) {
+  const initial = getRun(runId);
+  if (!initial || isCancelled(runId)) return initial;
+  const tasks = initial.tasks || [];
+  if (!tasks.length) {
+    return emitBlocker(runId, {
+      station: 'BUILD',
+      code: 'NO_SPECIFIED_TASKS',
+      title: 'No Specified Tasks to Build',
+      cause: 'Complete Discovery and Specification before building code and tests.',
+      allowedActions: ['DISMISS_ALERT']
+    });
+  }
+
+  const controller = new AbortController();
+  activeControllers.set(runId, controller);
+  const llmConfig = normalizeConfig(configuredLlm.provider ? configuredLlm : initial.llm || {});
+  const resolvedProvider = resolveProvider(llmConfig);
+
+  updateRun(runId, run => {
+    run.status = 'RUNNING';
+    run.stage = 'CODING';
+    run.currentStation = 'BUILD';
+    run.activeBlocker = null;
+    pushEvent(run, {
+      stage: 'CODING',
+      status: 'RUNNING',
+      message: `Building reference implementations and independent tests for ${tasks.length} task(s)`
+    });
+  });
+
+  const recordProgress = update => {
+    updateRun(runId, run => {
+      run.stage = update.stage || 'CODING';
+      pushEvent(run, update);
+    });
+  };
+
+  try {
+    const specifications = tasks.map(task => ({
+      output: task.specification || {
+        taskId: task.id,
+        title: task.title,
+        requirements: task.requirements || [],
+        acceptanceCriteria: task.checks || []
+      }
+    }));
+
+    const repairFeedback = initial.repairFeedback || '';
+    const result = await runBuildPipeline(initial.repository, tasks, specifications, llmConfig, recordProgress, controller.signal, repairFeedback);
+    if (isCancelled(runId)) return getRun(runId);
+
+    await persistAgentRuns(runId, result.agents);
+
+    const templates = await loadTaskTemplates();
+    const templateById = new Map(templates.map(t => [t.id, t]));
+
+    // Remove stale generated test files from prior repair attempts (never touching original baseline tests)
+    const originalTests = new Set(initial.repository.tests || []);
+    const root = path.resolve(initial.repository.path);
+    for (const prevTest of [...new Set(tasks.flatMap(t => t.testFiles || []))]) {
+      if (originalTests.has(prevTest)) continue;
+      const target = path.resolve(root, prevTest);
+      if (target.startsWith(`${root}${path.sep}`) && fs.existsSync(target)) {
+        try { fs.unlinkSync(target); } catch { /* ignore */ }
+      }
+    }
+
+    const writtenImpl = materializeAgentOutput(initial, result.coding?.output);
+    const writtenTests = materializeAgentOutput(initial, result.testing?.output);
+
+    const updatedTasks = [];
+    const missingFiles = [];
+
+    for (const task of tasks) {
+      const tpl = templateById.get(task.templateId || task.id);
+      if (tpl && resolvedProvider === 'local-contract' && isFixtureRepo(initial.repository)) {
+        const taskArtifacts = buildTaskArtifacts(initial, tpl);
+        updatedTasks.push({
+          ...task,
+          solutionPath: tpl.solutionPath,
+          testPath: tpl.testPath,
+          baselinePath: tpl.baselinePath,
+          mutantPath: tpl.mutantPath,
+          implementationFiles: [tpl.solutionPath],
+          testFiles: [tpl.testPath],
+          artifacts: taskArtifacts,
+          status: 'TESTING'
+        });
+      } else {
+        const root = path.join(DATA, 'artifacts', runId, task.id);
+        fs.mkdirSync(root, { recursive: true });
+        const spec = task.specification || specifications.find(item => item.output.taskId === task.id)?.output;
+        const implementation = result.coding?.output?.patches?.find(item => item.taskId === task.id) || result.coding?.output;
+        const tests = result.testing?.output?.suites?.find(item => item.taskId === task.id) || result.testing?.output;
+        const taskArtifacts = [];
+        for (const [name, value] of [
+          ['task-specification.json', spec],
+          ['reference-solution.json', implementation],
+          ['test-suite.json', tests]
+        ]) {
+          const file = path.join(root, name);
+          const content = JSON.stringify(value || {}, null, 2);
+          fs.writeFileSync(file, content);
+          taskArtifacts.push({
+            taskId: task.id,
+            kind: name.replace('.json', ''),
+            path: file,
+            checksum: `sha256:${crypto.createHash('sha256').update(content).digest('hex')}`
+          });
+        }
+        const taskImplFiles = writtenImpl.filter(f => (task.sourceFiles || []).includes(f) || writtenImpl.length === 1 || writtenImpl.length > 0);
+        if (!taskImplFiles.length) missingFiles.push(task.id);
+        updatedTasks.push({
+          ...task,
+          implementationFiles: taskImplFiles,
+          testFiles: writtenTests,
+          artifacts: taskArtifacts,
+          status: taskImplFiles.length ? 'TESTING' : 'REPAIR_PENDING'
+        });
+      }
+    }
+
+    const updated = updateRun(runId, run => {
+      run.tasks = updatedTasks;
+      run.agents = [...(run.agents || []), ...result.agents];
+      run.stage = 'TESTING';
+      run.currentStation = 'BUILD';
+      run.status = 'BUILD_READY';
+      pushEvent(run, {
+        stage: 'TESTING',
+        status: 'COMPLETED',
+        message: `Built artifacts for ${updatedTasks.length} task(s)`
+      });
+    });
+
+    if (missingFiles.length) {
+      return emitBlocker(runId, {
+        station: 'BUILD',
+        code: 'EMPTY_IMPLEMENTATION',
+        policyRule: 'failure-default-v1 (missingImplementation -> REPAIR_PENDING)',
+        title: 'Solution Coder Returned No Materialized Files',
+        cause: `No repository implementation files were written for: ${missingFiles.join(', ')}.`,
+        logs: JSON.stringify(result.coding?.output || {}, null, 2).slice(0, 2000),
+        allowedActions: ['RETRY_STAGE', 'RESTART_FROM_SPECIFY', 'DISMISS_ALERT']
+      });
+    }
+
+    return updated;
+  } catch (error) {
+    return handleStageFailure(runId, 'BUILD', error, {
+      code: 'BUILD_FAILED',
+      allowedActions: ['RETRY_STAGE', 'RESTART_FROM_SPECIFY', 'DISMISS_ALERT']
+    });
+  } finally {
+    activeControllers.delete(runId);
+  }
+}
+
+async function runValidateStage(runId) {
+  const initial = getRun(runId);
+  if (!initial || isCancelled(runId)) return initial;
+  const tasks = initial.tasks || [];
+  if (!tasks.length) {
+    return emitBlocker(runId, {
+      station: 'VALIDATE',
+      code: 'NO_TASKS_TO_VALIDATE',
+      title: 'No Tasks Available for Validation',
+      cause: 'Build reference implementations and independent tests before entering the Validation Lab.',
+      allowedActions: ['DISMISS_ALERT']
+    });
+  }
+
+  const { validationProfile } = await loadPolicyBundle();
+  const templates = await loadTaskTemplates();
+  const templateById = new Map(templates.map(t => [t.id, t]));
+
+  updateRun(runId, run => {
+    run.status = 'RUNNING';
+    run.stage = 'VALIDATING';
+    run.currentStation = 'VALIDATE';
+    run.activeBlocker = null;
+    pushEvent(run, {
+      stage: 'VALIDATING',
+      status: 'RUNNING',
+      message: `Executing 6-gate deterministic validation (${validationProfile.name}) for ${tasks.length} task(s)`
+    });
+  });
+
+  try {
+    const validationResults = [];
+    for (const task of tasks) {
+      if (isCancelled(runId)) return getRun(runId);
+      const tpl = templateById.get(task.templateId || task.id);
+      const validation = tpl && isFixtureRepo(initial.repository)
+        ? await runTaskValidation(runId, tpl, validationProfile, initial.repository)
+        : await runDynamicTaskValidation(runId, task, validationProfile, initial.repository);
+
+      validationResults.push({ task, validation });
+      updateRun(runId, run => {
+        pushEvent(run, {
+          stage: 'VALIDATING',
+          status: validation.status === 'PASS' ? 'COMPLETED' : 'FAILED',
+          message: `${task.displayId || task.id}: ${validation.checks.filter(c => c.status === 'PASS').length}/${validation.checks.length} task gates passed`
+        });
+      });
+    }
+
+    // 6th gate: Isolated Docker Harbor Oracle
+    updateRun(runId, run => {
+      pushEvent(run, {
+        stage: 'VALIDATING',
+        status: 'RUNNING',
+        message: 'Running isolated Docker Harbor Oracle (non-root, --network none, bounded resources)'
+      });
+    });
+    const oracle = await runHarborOracle(initial.repository, runId);
+
+    const validatedTasks = [];
+    const failedGates = [];
+
+    for (const { task, validation: initialValidation } of validationResults) {
+      const complete = await appendOracleResult(runId, task, initialValidation, oracle);
+      const gatesMap = Object.fromEntries(complete.checks.map(check => [check.checkName, check.status]));
+      const passed = complete.status === 'PASS';
+      const firstFailed = complete.checks.find(c => c.status !== 'PASS');
+      if (firstFailed) failedGates.push({ taskId: task.id, displayId: task.displayId || task.id, check: firstFailed });
+
+      const status = passed ? 'ACCEPTED' : 'REPAIR_PENDING';
+      const stateId = await taskStateId(passed ? 'ACCEPTED' : 'REPAIR_PENDING');
+      if (stateId) {
+        await query(
+          'UPDATE task_candidates SET state_id=$2, failure_reason=$3 WHERE task_id=$1',
+          [`${runId}:${task.id}`, stateId, passed ? null : `${firstFailed?.checkName || 'validation'} failed`]
+        );
+      }
+
+      validatedTasks.push({
+        ...task,
+        status,
+        failureReason: passed ? null : `${firstFailed?.checkName || 'Validation gate'} failed (exit ${firstFailed?.exitCode ?? 1})`,
+        validation: {
+          ...gatesMap,
+          status: complete.status,
+          checks: complete.checks,
+          validationRunId: complete.validationRunId
+        }
+      });
+    }
+
+    const acceptedCount = validatedTasks.filter(t => t.status === 'ACCEPTED').length;
+    const rejectedCount = validatedTasks.length - acceptedCount;
+
+    const updated = updateRun(runId, run => {
+      run.oracle = oracle;
+      run.tasks = validatedTasks;
+      run.accepted = acceptedCount;
+      run.rejected = rejectedCount;
+      run.validationProfile = validationProfile.name;
+      run.currentStation = 'VALIDATE';
+      run.stage = 'VALIDATING';
+      run.status = rejectedCount === 0 && oracle.status === 'PASS' ? 'VALIDATED' : 'BLOCKED';
+      pushEvent(run, {
+        stage: 'VALIDATING',
+        status: oracle.status === 'PASS' && rejectedCount === 0 ? 'COMPLETED' : 'FAILED',
+        message: `Validation finished: ${acceptedCount}/${validatedTasks.length} accepted · Harbor Oracle ${oracle.status}`
+      });
+    });
+
+    if (failedGates.length > 0 || oracle.status !== 'PASS') {
+      const primary = failedGates[0];
+      const maxRepair = initial.maxRepairAttempts ?? 2;
+      const attempts = Math.max(0, ...validatedTasks.map(t => t.retryAttempt || 0));
+      const canRepair = attempts < maxRepair;
+      const allowedActions = [
+        ...(canRepair ? ['TRIGGER_REPAIR'] : []),
+        'RETRY_STAGE',
+        ...(acceptedCount > 0 ? ['QUARANTINE_AND_CONTINUE'] : []),
+        'RESTART_FROM_BUILD',
+        'DISMISS_ALERT'
+      ];
+      const summarizeError = raw => {
+        const lines = String(raw || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+        const key = lines.find(l => /SyntaxError:|TypeError:|ReferenceError:|AssertionError:|FAIL\s+/.test(l)) || lines[0] || 'Docker Harbor Oracle container exited non-zero.';
+        return key.slice(0, 240);
+      };
+      return emitBlocker(runId, {
+        station: 'VALIDATE',
+        code: oracle.status !== 'PASS' ? 'HARBOR_ORACLE_FAILED' : 'VALIDATION_GATE_FAILED',
+        severity: canRepair ? 'REPAIR_REQUIRED' : 'BLOCKED',
+        policyRule: `failure-default-v1 (repair ${attempts}/${maxRepair})`,
+        title: oracle.status !== 'PASS'
+          ? 'Harbor Oracle Verification Failed'
+          : `Validation Gate Failed (${primary.displayId} · ${primary.check.checkName})`,
+        cause: oracle.status !== 'PASS'
+          ? summarizeError(oracle.stderr || oracle.stdout)
+          : `${primary.check.checkName} failed (exit ${primary.check.exitCode}): ${summarizeError(primary.check.stderr || primary.check.stdout)}`,
+        command: oracle.status !== 'PASS' ? oracle.command : primary.check.command,
+        exitCode: oracle.status !== 'PASS' ? oracle.exitCode : primary.check.exitCode,
+        logs: oracle.status !== 'PASS'
+          ? [oracle.stdout, oracle.stderr].filter(Boolean).join('\n')
+          : [primary.check.stdout, primary.check.stderr].filter(Boolean).join('\n'),
+        taskId: primary?.taskId || null,
+        allowedActions
+      });
+    }
+
+    return updated;
+  } catch (error) {
+    return handleStageFailure(runId, 'VALIDATE', error, {
+      code: 'VALIDATION_RUNTIME_ERROR',
+      allowedActions: ['RETRY_STAGE', 'RESTART_FROM_BUILD', 'DISMISS_ALERT']
+    });
+  }
+}
+
+async function runPackageStage(runId) {
+  const initial = getRun(runId);
+  if (!initial || isCancelled(runId)) return initial;
+  const acceptedTasks = (initial.tasks || []).filter(t => t.status === 'ACCEPTED' || t.status === 'VALIDATED');
+  if (!acceptedTasks.length) {
+    return emitBlocker(runId, {
+      station: 'PACKAGE',
+      code: 'NO_ACCEPTED_TASKS',
+      policyRule: 'failure-default-v1 (packageFailure -> REJECT)',
+      title: 'Cannot Build Harbor Package',
+      cause: 'Zero tasks have passed validation. At least one accepted task is required to package.',
+      allowedActions: ['RESTART_FROM_BUILD', 'DISMISS_ALERT']
+    });
+  }
+
+  updateRun(runId, run => {
+    run.status = 'RUNNING';
+    run.stage = 'PACKAGING';
+    run.currentStation = 'PACKAGE';
+    run.activeBlocker = null;
+    pushEvent(run, {
+      stage: 'PACKAGING',
+      status: 'RUNNING',
+      message: `Building Harbor task package for ${acceptedTasks.length} accepted task(s)`
+    });
+  });
+
+  try {
+    ensureArtifactChecksums(initial);
+    const pkg = buildPackage(initial, acceptedTasks);
+    const runWithPkg = { ...initial, package: pkg };
+    await persistPackageRecords(runWithPkg, acceptedTasks);
+
+    return updateRun(runId, run => {
+      run.package = pkg;
+      run.artifacts = acceptedTasks.flatMap(t => t.artifacts || []);
+      run.status = 'PACKAGED';
+      run.stage = 'PACKAGING';
+      run.currentStation = 'PACKAGE';
+      pushEvent(run, {
+        stage: 'PACKAGING',
+        status: 'COMPLETED',
+        message: `Package created with ${acceptedTasks.length} task bundle(s) (${pkg.checksum.slice(0, 18)}…)`
+      });
+    });
+  } catch (error) {
+    return handleStageFailure(runId, 'PACKAGE', error, {
+      code: 'PACKAGE_BUILD_FAILED',
+      policyRule: 'failure-default-v1 (packageFailure -> REJECT)',
+      allowedActions: ['RETRY_STAGE', 'DISMISS_ALERT']
+    });
+  }
+}
+
+async function runExportStage(runId) {
+  const initial = getRun(runId);
+  if (!initial || isCancelled(runId)) return initial;
+  const target = initial.targetAccepted || 5;
+  const acceptedCount = (initial.tasks || []).filter(t => t.status === 'ACCEPTED' || t.status === 'VALIDATED').length;
+  const finalStatus = acceptedCount >= target && initial.oracle?.status === 'PASS' ? 'ACCEPTED' : 'PARTIAL';
+
+  const stateId = await taskStateId(finalStatus === 'ACCEPTED' ? 'ACCEPTED' : 'QUARANTINED');
+  if (stateId) {
+    await query('UPDATE factory_runs SET state_id=$2, updated_at=NOW() WHERE run_id=$1', [runId, stateId]);
+  }
+
+  const updated = updateRun(runId, run => {
+    run.accepted = acceptedCount;
+    run.rejected = (run.tasks || []).length - acceptedCount;
+    run.status = finalStatus;
+    run.stage = 'COMPLETE';
+    run.currentStation = 'EXPORT';
+    run.activeBlocker = null;
+    pushEvent(run, {
+      stage: 'COMPLETE',
+      status: finalStatus,
+      message: finalStatus === 'ACCEPTED'
+        ? `Factory run ACCEPTED: ${acceptedCount}/${target} tasks verified & exported`
+        : `Factory run PARTIAL: ${acceptedCount}/${target} tasks accepted (below target policy)`
+    });
+  });
+
+  if (finalStatus === 'PARTIAL') {
+    return emitBlocker(runId, {
+      station: 'EXPORT',
+      code: 'PARTIAL_ACCEPTANCE',
+      severity: 'PARTIAL',
+      policyRule: 'Non-Negotiable Rule #6 (< targetAccepted is PARTIAL, never ACCEPTED)',
+      title: 'Partial Run Exported',
+      cause: `Only ${acceptedCount} of ${target} target tasks were accepted. Harbor package was exported with partial status.`,
+      allowedActions: ['DISMISS_ALERT']
+    });
+  }
+
+  return updated;
+}
+
+async function handleStageFailure(runId, station, error, options = {}) {
+  const message = error?.message || String(error || 'Unexpected stage error');
+  return emitBlocker(runId, {
+    station,
+    code: options.code || `${station}_FAILED`,
+    severity: options.severity || 'BLOCKED',
+    policyRule: options.policyRule || 'failure-default-v1',
+    title: options.title || `${station} Stage Blocked`,
+    cause: message,
+    command: error?.command || null,
+    exitCode: typeof error?.code === 'number' ? error.code : null,
+    logs: [error?.stdout, error?.stderr, error?.stack].filter(Boolean).join('\n') || message,
+    allowedActions: options.allowedActions || ['RETRY_STAGE', 'DISMISS_ALERT']
+  });
+}
+
+// ============================================================================
+// UNIFIED ADVANCE, MODE SWITCHING & RECOVERY
+// ============================================================================
+
+async function runStageById(runId, stationId, llmOverride = {}) {
+  switch (stationId) {
+    case 'DISCOVERY': return runDiscoveryStage(runId, llmOverride);
+    case 'SPECIFY': return runSpecifyStage(runId, llmOverride);
+    case 'BUILD': return runBuildStage(runId, llmOverride);
+    case 'VALIDATE': return runValidateStage(runId);
+    case 'PACKAGE': return runPackageStage(runId);
+    case 'EXPORT': return runExportStage(runId);
+    default: throw new Error(`Unsupported station: ${stationId}`);
+  }
+}
+
+async function executeAutoPilotFrom(runId, startStation, llmOverride = {}) {
+  const startIdx = STATION_IDS.indexOf(startStation);
+  if (startIdx < 0) throw new Error(`Invalid station: ${startStation}`);
+
+  let latest = getRun(runId);
+  for (let idx = startIdx; idx < STATION_IDS.length; idx++) {
+    if (!latest || isCancelled(runId)) break;
+    const stationId = STATION_IDS[idx];
+    latest = await runStageById(runId, stationId, llmOverride);
+    if (!latest) break;
+    // Pause on human-in-the-loop approval or any blocker/failure
+    if (latest.status === 'AWAITING_APPROVAL' || latest.status === 'BLOCKED' || latest.status === 'FAILED' || latest.status === 'CANCELLED') {
+      break;
+    }
+    // Re-read executionMode in case user toggled to Step-by-Step mid-run
+    if (latest.executionMode === 'step_by_step') {
+      break;
+    }
+  }
+  return getRun(runId);
+}
+
+async function advance(runId, options = {}) {
+  const run = getRun(runId);
+  if (!run) throw new Error('Run not found');
+  if (run.status === 'RUNNING') return run;
+
+  const llm = options.llm || run.llm || {};
+  const station = run.machine.currentStation;
+  let targetStation = null;
+
+  if (station === 'INTAKE') targetStation = 'DISCOVERY';
+  else if (station === 'DISCOVERY') targetStation = 'SPECIFY';
+  else if (station === 'SPECIFY') targetStation = run.status === 'READY_FOR_CODING' ? 'BUILD' : 'SPECIFY';
+  else if (station === 'BUILD') targetStation = run.status === 'BUILD_READY' ? 'VALIDATE' : 'BUILD';
+  else if (station === 'VALIDATE') targetStation = run.status === 'VALIDATED' ? 'PACKAGE' : 'VALIDATE';
+  else if (station === 'PACKAGE') targetStation = run.status === 'PACKAGED' ? 'EXPORT' : 'PACKAGE';
+  else return run;
+
+  const mode = options.executionMode || run.executionMode || 'auto_pilot';
+
+  if (mode === 'auto_pilot') {
+    executeAutoPilotFrom(runId, targetStation, llm).catch(err => handleStageFailure(runId, targetStation, err));
+  } else {
+    runStageById(runId, targetStation, llm).catch(err => handleStageFailure(runId, targetStation, err));
+  }
+
+  await new Promise(resolve => setImmediate(resolve));
+  return getRun(runId);
+}
+
+function setExecutionMode(runId, executionMode) {
+  if (!['auto_pilot', 'step_by_step'].includes(executionMode)) {
+    throw new Error('executionMode must be auto_pilot or step_by_step');
+  }
+  const updated = updateRun(runId, run => {
+    run.executionMode = executionMode;
+    pushEvent(run, {
+      stage: run.currentStation || run.stage || 'INTAKE',
+      status: 'INFO',
+      message: `Execution mode switched to ${executionMode === 'auto_pilot' ? 'Auto-Pilot' : 'Step-by-Step'}`
+    });
+  });
+  if (!updated) throw new Error('Run not found');
+  return updated;
+}
+
+async function recover(runId, action, payload = {}) {
+  const run = getRun(runId);
+  if (!run) throw new Error('Run not found');
+
+  if (action === 'DISMISS_ALERT') {
+    return updateRun(runId, r => {
+      if (r.activeBlocker) r.activeBlocker.dismissed = true;
+    });
+  }
+
+  if (action === 'RETRY_STAGE') {
+    const station = payload.station || run.activeBlocker?.station || run.machine.currentStation;
+    const llm = payload.llm || run.llm || {};
+    if (station === 'INTAKE') {
+      const baseline = await runBaseline(run.repository);
+      return updateRun(runId, r => {
+        r.repository.baseline = baseline;
+        if (baseline.status === 'PASS') {
+          r.activeBlocker = null;
+          r.status = 'READY';
+          r.stage = 'INTAKE';
+          pushEvent(r, { stage: 'INTAKE', status: 'COMPLETED', message: `Baseline retry passed: ${baseline.command}` });
+        } else {
+          const blocker = createBlocker({
+            station: 'INTAKE',
+            code: 'BASELINE_FAILURE',
+            title: 'Baseline Retry Failed',
+            cause: `Baseline exited with code ${baseline.exitCode}.`,
+            command: baseline.command,
+            exitCode: baseline.exitCode,
+            logs: [baseline.stdout, baseline.stderr].filter(Boolean).join('\n'),
+            allowedActions: ['RETRY_STAGE', 'DISMISS_ALERT']
+          });
+          r.activeBlocker = blocker;
+          r.alerts = [...(r.alerts || []), blocker];
+        }
+      });
+    }
+    const runner = run.executionMode !== 'step_by_step'
+      ? executeAutoPilotFrom(runId, station, llm)
+      : runStageById(runId, station, llm);
+    runner.catch(err => handleStageFailure(runId, station, err));
+    await new Promise(resolve => setImmediate(resolve));
+    return getRun(runId);
+  }
+
+  if (action === 'TRIGGER_REPAIR') {
+    const maxRepair = run.maxRepairAttempts ?? 2;
+    const llm = payload.llm || run.llm || {};
+    const prevBlocker = run.activeBlocker;
+    const feedback = prevBlocker ? `${prevBlocker.title}: ${prevBlocker.cause}` : (run.failureReason || '');
+    updateRun(runId, r => {
+      r.activeBlocker = null;
+      r.repairFeedback = feedback;
+      r.tasks = (r.tasks || []).map(t => t.status === 'ACCEPTED' ? t : { ...t, retryAttempt: (t.retryAttempt || 0) + 1, status: 'REPAIR_PENDING' });
+      pushEvent(r, { stage: 'BUILD', status: 'RUNNING', message: `Policy repair triggered (limit ${maxRepair}) with diagnostic feedback` });
+    });
+    executeAutoPilotFrom(runId, 'BUILD', llm).catch(err => handleStageFailure(runId, 'BUILD', err));
+    await new Promise(resolve => setImmediate(resolve));
+    return getRun(runId);
+  }
+
+  if (action === 'RESTART_FROM_SPECIFY' || action === 'RESTART_FROM_BUILD' || action === 'RESTART_FROM_STAGE') {
+    const station = action === 'RESTART_FROM_SPECIFY' ? 'SPECIFY' : action === 'RESTART_FROM_BUILD' ? 'BUILD' : (payload.station || 'BUILD');
+    const llm = payload.llm || run.llm || {};
+    updateRun(runId, r => {
+      r.activeBlocker = null;
+      r.failureReason = null;
+      r.package = null;
+      r.resumeAttempts = [...(r.resumeAttempts || []), { stage: station, at: new Date().toISOString() }];
+      pushEvent(r, { stage: station, status: 'RUNNING', message: `Orchestrator restarting run from ${station}` });
+    });
+    const runner = run.executionMode !== 'step_by_step'
+      ? executeAutoPilotFrom(runId, station, llm)
+      : runStageById(runId, station, llm);
+    runner.catch(err => handleStageFailure(runId, station, err));
+    await new Promise(resolve => setImmediate(resolve));
+    return getRun(runId);
+  }
+
+  if (action === 'QUARANTINE_AND_CONTINUE') {
+    updateRun(runId, r => {
+      r.activeBlocker = null;
+      r.tasks = (r.tasks || []).map(t => (t.status === 'ACCEPTED' || t.status === 'VALIDATED') ? t : { ...t, status: 'QUARANTINED' });
+      r.accepted = r.tasks.filter(t => t.status === 'ACCEPTED' || t.status === 'VALIDATED').length;
+      r.rejected = r.tasks.length - r.accepted;
+      r.status = 'VALIDATED';
+      pushEvent(r, { stage: 'VALIDATE', status: 'COMPLETED', message: `Quarantined failing tasks; continuing to PACKAGE with ${r.accepted} accepted task(s)` });
+    });
+    executeAutoPilotFrom(runId, 'PACKAGE', run.llm || {}).catch(err => handleStageFailure(runId, 'PACKAGE', err));
+    await new Promise(resolve => setImmediate(resolve));
+    return getRun(runId);
+  }
+
+  throw new Error(`Unsupported recovery action: ${action}`);
+}
+
+async function cancelRun(runId) {
+  const controller = activeControllers.get(runId);
+  if (controller) controller.abort();
+  const stateId = await taskStateId('CANCELLED');
+  if (stateId) {
+    await query('UPDATE factory_runs SET state_id=$2, updated_at=NOW() WHERE run_id=$1', [runId, stateId]);
+  }
+  const updated = updateRun(runId, run => {
+    run.status = 'CANCELLED';
+    run.stage = 'CANCELLED';
+    pushEvent(run, { stage: 'CANCELLED', status: 'CANCELLED', message: 'Run cancelled by operator' });
+  });
+  if (!updated) throw new Error(`Run ${runId} not found`);
+  return updated;
+}
+
+module.exports = {
+  STATIONS,
+  STATION_IDS,
+  computeMachineState,
+  enrichRun,
+  listRuns,
+  getRun,
+  startRun,
+  decideProposals,
+  advance,
+  setExecutionMode,
+  recover,
+  cancelRun,
+  createBlocker,
+  emitBlocker
+};

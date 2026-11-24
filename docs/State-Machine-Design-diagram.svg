@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 809.56 720.8" width="809.56" height="720.8" style="--bg:#FFFFFF;--fg:#1E293B;--line:#64748B;--muted:#475569;--surface:#F8FAFC;--border:#CBD5E1;background:var(--bg)">
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap');
+  text { font-family: 'Inter', system-ui, sans-serif; }
+  svg {
+    /* Derived from --bg and --fg (overridable via --line, --accent, etc.) */
+    --_text:          var(--fg);
+    --_text-sec:      var(--muted, color-mix(in srgb, var(--fg) 60%, var(--bg)));
+    --_text-muted:    var(--muted, color-mix(in srgb, var(--fg) 40%, var(--bg)));
+    --_text-faint:    color-mix(in srgb, var(--fg) 25%, var(--bg));
+    --_line:          var(--line, color-mix(in srgb, var(--fg) 50%, var(--bg)));
+    --_arrow:         var(--accent, color-mix(in srgb, var(--fg) 85%, var(--bg)));
+    --_node-fill:     var(--surface, color-mix(in srgb, var(--fg) 3%, var(--bg)));
+    --_node-stroke:   var(--border, color-mix(in srgb, var(--fg) 20%, var(--bg)));
+    --_group-fill:    var(--bg);
+    --_group-hdr:     color-mix(in srgb, var(--fg) 5%, var(--bg));
+    --_inner-stroke:  color-mix(in srgb, var(--fg) 12%, var(--bg));
+    --_key-badge:     color-mix(in srgb, var(--fg) 10%, var(--bg));
+  }
+</style>
+<defs>
+  <marker id="arrowhead" markerWidth="8" markerHeight="5" refX="7" refY="2.5" orient="auto">
+    <polygon points="0 0, 8 2.5, 0 5" fill="var(--_arrow)" stroke="var(--_arrow)" stroke-width="0.75" stroke-linejoin="round" />
+  </marker>
+  <marker id="arrowhead-start" markerWidth="8" markerHeight="5" refX="1" refY="2.5" orient="auto-start-reverse">
+    <polygon points="8 0, 0 2.5, 8 5" fill="var(--_arrow)" stroke="var(--_arrow)" stroke-width="0.75" stroke-linejoin="round" />
+  </marker>
+</defs>
+<polyline class="edge" data-from="_start" data-to="S1_INTAKE" data-style="solid" data-arrow-start="false" data-arrow-end="true" data-label="New Run" points="139.5,68.00000000000003 139.5,188.75" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="S1_INTAKE" data-to="S2_DISCOVERY" data-style="solid" data-arrow-start="false" data-arrow-end="true" data-label="Baseline PASS" points="139.5,225.65000000000003 139.5,341.95000000000005" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="S2_DISCOVERY" data-to="S3_SPECIFY" data-style="solid" data-arrow-start="false" data-arrow-end="true" data-label="Proposals Approved (Task IDs Created)" points="139.5,378.85 139.5,490.7000000000001" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="S3_SPECIFY" data-to="S4_BUILD" data-style="solid" data-arrow-start="false" data-arrow-end="true" data-label="Frozen Specs Ready" points="139.5,527.6 139.5,631.9 277.0815,631.9 277.0815,643.9" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="S4_BUILD" data-to="S5_VALIDATE" data-style="solid" data-arrow-start="false" data-arrow-end="true" data-label="Ref Patches &amp; Indep. Tests Materialized" points="329.1785,643.9 329.1785,631.9 507.6379999999999,631.9 507.638,76.9" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="S5_VALIDATE" data-to="S4_BUILD" data-style="solid" data-arrow-start="false" data-arrow-end="true" data-label="REPAIR_PENDING (within retry budget)" points="474.92049999999995,76.9 474.92049999999995,112.90000000000002 303.13,112.90000000000002 303.13,643.9" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="S5_VALIDATE" data-to="S6_PACKAGE" data-style="solid" data-arrow-start="false" data-arrow-end="true" data-label="6 Gates + Oracle PASS" points="540.3554999999999,76.9 540.3554999999999,112.90000000000002 674.9279999999999,112.90000000000002 674.9279999999999,188.75" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="S6_PACKAGE" data-to="S7_EXPORT" data-style="solid" data-arrow-start="false" data-arrow-end="true" data-label="Harbor Manifest &amp; Checksums Verified" points="674.9279999999999,225.65000000000003 674.928,341.95000000000005" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="S7_EXPORT" data-to="_end" data-style="solid" data-arrow-start="false" data-arrow-end="true" points="674.928,378.85 674.9279999999999,431.3" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<g class="edge-label" data-from="_start" data-to="S1_INTAKE" data-label="New Run">
+  <rect x="110.00000000000001" y="111.00000000000003" width="58.636" height="30.3" rx="2" ry="2" fill="var(--bg)" stroke="var(--_inner-stroke)" stroke-width="1" />
+  <text x="139.318" y="126.15000000000003" text-anchor="middle" font-size="11" font-weight="400" fill="var(--_text-sec)" dy="3.8499999999999996">New Run</text>
+</g>
+<g class="edge-label" data-from="S1_INTAKE" data-to="S2_DISCOVERY" data-label="Baseline PASS">
+  <rect x="94.5" y="264.20000000000005" width="89.52399999999999" height="30.3" rx="2" ry="2" fill="var(--bg)" stroke="var(--_inner-stroke)" stroke-width="1" />
+  <text x="139.262" y="279.35" text-anchor="middle" font-size="11" font-weight="400" fill="var(--_text-sec)" dy="3.8499999999999996">Baseline PASS</text>
+</g>
+<g class="edge-label" data-from="S2_DISCOVERY" data-to="S3_SPECIFY" data-label="Proposals Approved (Task IDs Created)">
+  <rect x="36" y="417.4000000000001" width="206.54200000000003" height="30.3" rx="2" ry="2" fill="var(--bg)" stroke="var(--_inner-stroke)" stroke-width="1" />
+  <text x="139.27100000000002" y="432.55000000000007" text-anchor="middle" font-size="11" font-weight="400" fill="var(--_text-sec)" dy="3.8499999999999996">Proposals Approved (Task IDs Created)</text>
+</g>
+<g class="edge-label" data-from="S3_SPECIFY" data-to="S4_BUILD" data-label="Frozen Specs Ready">
+  <rect x="80" y="594.6" width="118.63000000000001" height="30.3" rx="2" ry="2" fill="var(--bg)" stroke="var(--_inner-stroke)" stroke-width="1" />
+  <text x="139.315" y="609.75" text-anchor="middle" font-size="11" font-weight="400" fill="var(--_text-sec)" dy="3.8499999999999996">Frozen Specs Ready</text>
+</g>
+<g class="edge-label" data-from="S4_BUILD" data-to="S5_VALIDATE" data-label="Ref Patches &amp; Indep. Tests Materialized">
+  <rect x="406.6379999999999" y="119.9" width="201.79" height="30.3" rx="2" ry="2" fill="var(--bg)" stroke="var(--_inner-stroke)" stroke-width="1" />
+  <text x="507.5329999999999" y="135.05" text-anchor="middle" font-size="11" font-weight="400" fill="var(--_text-sec)" dy="3.8499999999999996">Ref Patches &amp; Indep. Tests Materialized</text>
+</g>
+<g class="edge-label" data-from="S5_VALIDATE" data-to="S4_BUILD" data-label="REPAIR_PENDING (within retry budget)">
+  <rect x="202.63000000000002" y="570.6" width="200.00799999999998" height="30.3" rx="2" ry="2" fill="var(--bg)" stroke="var(--_inner-stroke)" stroke-width="1" />
+  <text x="302.634" y="585.75" text-anchor="middle" font-size="11" font-weight="400" fill="var(--_text-sec)" dy="3.8499999999999996">REPAIR_PENDING (within retry budget)</text>
+</g>
+<g class="edge-label" data-from="S5_VALIDATE" data-to="S6_PACKAGE" data-label="6 Gates + Oracle PASS">
+  <rect x="612.4279999999999" y="119.9" width="124.57000000000001" height="30.3" rx="2" ry="2" fill="var(--bg)" stroke="var(--_inner-stroke)" stroke-width="1" />
+  <text x="674.7129999999999" y="135.05" text-anchor="middle" font-size="11" font-weight="400" fill="var(--_text-sec)" dy="3.8499999999999996">6 Gates + Oracle PASS</text>
+</g>
+<g class="edge-label" data-from="S6_PACKAGE" data-to="S7_EXPORT" data-label="Harbor Manifest &amp; Checksums Verified">
+  <rect x="575.9279999999999" y="273.1" width="197.632" height="30.3" rx="2" ry="2" fill="var(--bg)" stroke="var(--_inner-stroke)" stroke-width="1" />
+  <text x="674.7439999999999" y="288.25" text-anchor="middle" font-size="11" font-weight="400" fill="var(--_text-sec)" dy="3.8499999999999996">Harbor Manifest &amp; Checksums Verified</text>
+</g>
+<g class="node" data-id="_start" data-label="" data-shape="state-start">
+  <circle cx="139.5" cy="54.00000000000003" r="12" fill="var(--_text)" stroke="none" />
+</g>
+<g class="node" data-id="S1_INTAKE" data-label="S1_INTAKE" data-shape="rounded">
+  <rect x="85.18" y="188.75" width="108.64" height="36.900000000000006" rx="6" ry="6" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="139.5" y="207.2" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)" dy="4.55">S1_INTAKE</text>
+</g>
+<g class="node" data-id="S2_DISCOVERY" data-label="S2_DISCOVERY" data-shape="rounded">
+  <rect x="69.61900000000001" y="341.95000000000005" width="139.76199999999997" height="36.900000000000006" rx="6" ry="6" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="139.5" y="360.40000000000003" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)" dy="4.55">S2_DISCOVERY</text>
+</g>
+<g class="node" data-id="S3_SPECIFY" data-label="S3_SPECIFY" data-shape="rounded">
+  <rect x="78.51100000000001" y="490.7000000000001" width="121.97799999999998" height="36.900000000000006" rx="6" ry="6" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="139.5" y="509.1500000000001" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)" dy="4.55">S3_SPECIFY</text>
+</g>
+<g class="node" data-id="S4_BUILD" data-label="S4_BUILD" data-shape="rounded">
+  <rect x="251.03300000000002" y="643.9" width="104.194" height="36.900000000000006" rx="6" ry="6" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="303.13" y="662.35" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)" dy="4.55">S4_BUILD</text>
+</g>
+<g class="node" data-id="S5_VALIDATE" data-label="S5_VALIDATE" data-shape="rounded">
+  <rect x="442.203" y="40" width="130.86999999999998" height="36.900000000000006" rx="6" ry="6" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="507.638" y="58.45" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)" dy="4.55">S5_VALIDATE</text>
+</g>
+<g class="node" data-id="S6_PACKAGE" data-label="S6_PACKAGE" data-shape="rounded">
+  <rect x="610.9749999999999" y="188.75" width="127.90599999999999" height="36.900000000000006" rx="6" ry="6" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="674.9279999999999" y="207.2" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)" dy="4.55">S6_PACKAGE</text>
+</g>
+<g class="node" data-id="S7_EXPORT" data-label="S7_EXPORT" data-shape="rounded">
+  <rect x="615.421" y="341.95000000000005" width="119.014" height="36.900000000000006" rx="6" ry="6" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="674.928" y="360.40000000000003" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)" dy="4.55">S7_EXPORT</text>
+</g>
+<g class="node" data-id="_end" data-label="" data-shape="state-end">
+  <circle cx="674.9279999999999" cy="445.3" r="12" fill="none" stroke="var(--_text)" stroke-width="1.5" />
+  <circle cx="674.9279999999999" cy="445.3" r="8" fill="var(--_text)" stroke="none" />
+</g>
+</svg>

@@ -1,0 +1,15 @@
+{
+  "name": "code-task-factory-phase-1",
+  "version": "1.0.0",
+  "private": true,
+  "description": "FORGE Coding Task Factory with database-driven orchestration contracts.",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/*.test.js",
+    "db:migrate": "node db/migrate.js"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.7",
+    "pg": "^8.13.1"
+  }
+}
