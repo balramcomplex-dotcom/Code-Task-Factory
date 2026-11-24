@@ -1673,10 +1673,13 @@ async function handleAdvance() {
   state.busyAction = true;
   renderStageFooter();
   try {
+    const cachedKey = String(state.intakeForm?.apiKey || state.sessionApiKey || '').trim();
+    if (cachedKey) state.sessionApiKey = cachedKey;
+    const llmPayload = cachedKey ? { ...(state.run.llm || {}), apiKey: cachedKey } : undefined;
     const updated = await api(`/api/v1/factory-runs/${encodeURIComponent(state.run.id)}/advance`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ executionMode: state.executionMode })
+      body: JSON.stringify({ executionMode: state.executionMode, ...(llmPayload ? { llm: llmPayload } : {}) })
     });
     state.viewingStation = updated.machine?.currentStation;
     applyRunUpdate(updated);
@@ -1694,10 +1697,13 @@ async function handleRecover(action, extra = {}) {
   if (action === 'DISMISS_ALERT') soundEngine.click();
   else soundEngine.restart();
   try {
+    const cachedKey = String(state.intakeForm?.apiKey || state.sessionApiKey || '').trim();
+    if (cachedKey) state.sessionApiKey = cachedKey;
+    const llmPayload = cachedKey ? { ...(state.run.llm || {}), apiKey: cachedKey } : undefined;
     const updated = await api(`/api/v1/factory-runs/${encodeURIComponent(state.run.id)}/recover`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ action, ...extra })
+      body: JSON.stringify({ action, ...(llmPayload ? { llm: llmPayload } : {}), ...extra })
     });
     if (action !== 'DISMISS_ALERT') {
       state.viewingStation = updated.machine?.currentStation;

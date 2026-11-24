@@ -44,6 +44,25 @@ const STATIONS = [
 
 const STATION_IDS = STATIONS.map(s => s.id);
 const activeControllers = new Map();
+// Keep per-run API keys in process memory only (never persisted to runs.json)
+const runSecrets = new Map();
+
+function rememberRunSecret(runId, llm = {}) {
+  if (runId && llm && llm.apiKey) {
+    runSecrets.set(runId, { apiKey: llm.apiKey });
+  }
+}
+
+function resolveRunLlm(runId, override = {}, fallback = {}) {
+  rememberRunSecret(runId, override);
+  const cachedKey = runSecrets.get(runId)?.apiKey || '';
+  const merged = {
+    ...(fallback || {}),
+    ...(override || {}),
+    apiKey: override?.apiKey || cachedKey || fallback?.apiKey || ''
+  };
+  return normalizeConfig(merged);
+}
 
 function readRawRuns() {
   try {
@@ -544,7 +563,7 @@ async function startRun(input = {}) {
   const { policy, validationProfile } = await loadPolicyBundle();
   const runId = `run-${Date.now().toString(36)}`;
   const executionMode = input.executionMode === 'step_by_step' ? 'step_by_step' : 'auto_pilot';
-  const llmConfig = normalizeConfig(input.llm || {});
+  const llmConfig = resolveRunLlm(runId, input.llm || {});
   const resolvedProvider = resolveProvider(llmConfig);
 
   let repository;
@@ -856,7 +875,7 @@ async function runSpecifyStage(runId, configuredLlm = {}) {
 
   const controller = new AbortController();
   activeControllers.set(runId, controller);
-  const llmConfig = normalizeConfig(configuredLlm.provider ? configuredLlm : initial.llm || {});
+  const llmConfig = resolveRunLlm(runId, configuredLlm, initial.llm || {});
 
   updateRun(runId, run => {
     run.status = 'RUNNING';
@@ -959,7 +978,7 @@ async function runBuildStage(runId, configuredLlm = {}) {
 
   const controller = new AbortController();
   activeControllers.set(runId, controller);
-  const llmConfig = normalizeConfig(configuredLlm.provider ? configuredLlm : initial.llm || {});
+  const llmConfig = resolveRunLlm(runId, configuredLlm, initial.llm || {});
   const resolvedProvider = resolveProvider(llmConfig);
 
   updateRun(runId, run => {
@@ -1461,7 +1480,7 @@ async function advance(runId, options = {}) {
   if (!run) throw new Error('Run not found');
   if (run.status === 'RUNNING') return run;
 
-  const llm = options.llm || run.llm || {};
+  const llm = resolveRunLlm(runId, options.llm || {}, run.llm || {});
   const station = run.machine.currentStation;
   let targetStation = null;
 
@@ -1513,7 +1532,7 @@ async function recover(runId, action, payload = {}) {
 
   if (action === 'RETRY_STAGE') {
     const station = payload.station || run.activeBlocker?.station || run.machine.currentStation;
-    const llm = payload.llm || run.llm || {};
+    const llm = resolveRunLlm(runId, payload.llm || {}, run.llm || {});
     if (station === 'INTAKE') {
       const baseline = await runBaseline(run.repository);
       return updateRun(runId, r => {
@@ -1541,7 +1560,7 @@ async function recover(runId, action, payload = {}) {
 
   if (action === 'TRIGGER_REPAIR') {
     const maxRepair = run.maxRepairAttempts ?? 2;
-    const llm = payload.llm || run.llm || {};
+    const llm = resolveRunLlm(runId, payload.llm || {}, run.llm || {});
     const prevBlocker = run.activeBlocker;
     const feedback = prevBlocker ? `${prevBlocker.title}: ${prevBlocker.cause}` : (run.failureReason || '');
     updateRun(runId, r => {
@@ -1557,7 +1576,7 @@ async function recover(runId, action, payload = {}) {
 
   if (action === 'RESTART_FROM_SPECIFY' || action === 'RESTART_FROM_BUILD' || action === 'RESTART_FROM_STAGE') {
     const station = action === 'RESTART_FROM_SPECIFY' ? 'SPECIFY' : action === 'RESTART_FROM_BUILD' ? 'BUILD' : (payload.station || 'BUILD');
-    const llm = payload.llm || run.llm || {};
+    const llm = resolveRunLlm(runId, payload.llm || {}, run.llm || {});
     updateRun(runId, r => {
       r.activeBlocker = null;
       r.failureReason = null;
@@ -1614,7 +1633,7 @@ async function diagnoseActiveBlocker(runId, { force = false } = {}) {
   if (!blocker) return run;
   if (blocker.diagnosis && !force) return run;
 
-  const diagnosis = await diagnoseBlocker(blocker, run.repository || {}, run.llm || {});
+  const diagnosis = await diagnoseBlocker(blocker, run.repository || {}, resolveRunLlm(runId, {}, run.llm || {}));
   return updateRun(runId, r => {
     if (r.activeBlocker && r.activeBlocker.id === blocker.id) {
       r.activeBlocker.diagnosis = { ...diagnosis, generatedAt: new Date().toISOString() };
