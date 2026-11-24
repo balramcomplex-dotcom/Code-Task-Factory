@@ -1457,12 +1457,13 @@ function renderAlertModal() {
 function renderProgressModal() {
   const root = $('#progressModalRoot');
   if (!root) return;
-  const run = state.run;
+  const run = state.bootstrappingRun || state.run;
   const isIntakeBootstrapping = Boolean(state.bootstrappingIntake);
   const station = run?.machine?.currentStation;
+  const isDiscoveryRunning = run?.status === 'RUNNING' && station === 'DISCOVERY';
   const isBuildOrValidateRunning = run?.status === 'RUNNING' && (station === 'BUILD' || station === 'VALIDATE');
 
-  if (!isIntakeBootstrapping && !isBuildOrValidateRunning) {
+  if (!isIntakeBootstrapping && !isDiscoveryRunning && !isBuildOrValidateRunning) {
     state.minimizedProgressKey = null;
     root.innerHTML = '';
     return;
@@ -1475,21 +1476,37 @@ function renderProgressModal() {
   }
 
   const events = (run?.events || []).slice(-18);
+  const hasPinnedCommit = Boolean(run?.repository?.sourceCommit);
+  const hasProfileEvent = events.some(e => e.stage === 'STATIC_PROFILE');
   const hasDepEvent = events.some(e => e.stage === 'DEPS_INSTALL');
   const hasCompileEvent = events.some(e => e.stage === 'COMPILE_BUILD');
-  const hasTestEvent = events.some(e => e.stage === 'VALIDATING' || e.stage === 'TESTING');
+  const hasBaselineDone = Boolean(run?.repository?.baseline?.status && run.repository.baseline.status !== 'RUNNING');
 
-  let title = 'Installing Dependencies, Compiling & Verifying Baseline';
+  let title = 'Cloning Repository, Installing Dependencies & Compiling Baseline';
   let subtitle = 'ORCHESTRATOR ENVIRONMENT & BUILD PIPELINE';
-  let percent = 35;
+  let percent = 20;
+  if (hasPinnedCommit) percent = 40;
+  if (hasDepEvent) percent = 65;
+  if (hasCompileEvent) percent = 82;
+  if (hasBaselineDone) percent = 95;
+
   let steps = [
-    { label: '1. Workspace Clone & Pin Commit', status: isIntakeBootstrapping ? 'running' : 'done' },
-    { label: '2. Install Repository Dependencies', status: isIntakeBootstrapping ? 'running' : 'done' },
-    { label: '3. Compile & Build Source Code', status: isIntakeBootstrapping ? 'pending' : (hasCompileEvent ? 'done' : 'running') },
-    { label: '4. Execute Verification Suite', status: isIntakeBootstrapping ? 'pending' : 'done' }
+    { label: '1. Workspace Clone & Static Profile', status: hasPinnedCommit ? 'done' : 'running' },
+    { label: '2. Install Repository Dependencies', status: hasCompileEvent || hasBaselineDone ? 'done' : (hasPinnedCommit || hasDepEvent ? 'running' : 'pending') },
+    { label: '3. Compile & Build Source Code', status: hasBaselineDone ? 'done' : (hasCompileEvent ? 'running' : 'pending') },
+    { label: '4. Execute Baseline & Discovery', status: hasBaselineDone ? 'running' : 'pending' }
   ];
 
-  if (!isIntakeBootstrapping && station === 'BUILD') {
+  if (!isIntakeBootstrapping && station === 'DISCOVERY') {
+    title = `Analyzing Repository Profile & Generating Task Proposals (${run?.repository?.source || ''})`;
+    percent = 88;
+    steps = [
+      { label: '1. Workspace Clone & Static Profile', status: 'done' },
+      { label: '2. Install Repository Dependencies', status: 'done' },
+      { label: '3. Compile & Baseline Test Suite', status: 'done' },
+      { label: '4. Repository Analyst & Task Planner', status: 'running' }
+    ];
+  } else if (!isIntakeBootstrapping && station === 'BUILD') {
     title = `Building Feature Code, Compiling & Generating Tests (${run?.stage || 'BUILD'})`;
     percent = hasCompileEvent ? 90 : (run?.stage === 'TESTING' ? 68 : 38);
     steps = [
@@ -1512,55 +1529,75 @@ function renderProgressModal() {
     ];
   }
 
-  const recentLogs = isIntakeBootstrapping
-    ? [
-        'Cloning / isolating repository workspace...',
-        'Extracting manifest, public API & dependency graph...',
-        'Installing repository dependencies (pip / pnpm / npm / cmake)...',
-        'Compiling source code & executing baseline test suite...'
-      ]
-    : events.slice(-6).map(e => `[${e.stage || 'ORCH'}] ${e.message}`);
+  const recentLogs = events.length
+    ? events.slice(-10).map(e => `[${e.stage || 'ORCH'}] ${e.message}`)
+    : [`[INTAKE] Initializing workspace for ${state.intakeForm?.repositoryUrl || state.intakeForm?.localPath || 'repository'}...`];
+
+  const repoName = run?.repository?.source || state.intakeForm?.repositoryUrl || state.intakeForm?.localPath || 'repository';
+  const activeStep = steps.find(s => s.status === 'running') || steps[steps.length - 1];
 
   root.innerHTML = `
-    <div class="alert-modal" role="dialog" aria-modal="true" aria-label="Orchestrator build and dependency progress">
-      <div class="alert-backdrop"></div>
-      <section class="progress-modal-card" style="position:relative;z-index:2;">
-        <div class="progress-modal-head">
-          <div>
-            <small>${escapeHtml(subtitle)}</small>
-            <h3>${escapeHtml(title)}</h3>
+    <div class="alert-modal" role="dialog" aria-modal="true" aria-labelledby="progressModalTitle">
+      <div class="alert-backdrop" data-minimize-progress="1"></div>
+      <section class="alert-card" style="border-color:var(--coral);">
+        <div class="alert-top">
+          <span class="alert-badge" style="background:rgba(217,119,87,0.14);color:var(--coral);border-color:rgba(217,119,87,0.35);">⟳ ${escapeHtml(subtitle)} · ${escapeHtml(station || 'INTAKE')}</span>
+          <div style="display:flex;align-items:center;gap:10px;">
+            <span class="pill pass">${percent}% Complete</span>
+            <button type="button" class="icon-btn" data-minimize-progress="1" title="Minimize to Telemetry" aria-label="Minimize to Telemetry">×</button>
           </div>
-          <span class="pill" style="background:rgba(255,255,255,0.12);color:#fff;border:none;">${percent}%</span>
         </div>
-        <div class="progress-bar-track">
+        <div class="progress-bar-track" style="margin:0 0 18px;border-radius:999px;">
           <div class="progress-bar-fill" style="width:${percent}%;"></div>
         </div>
-        <div class="progress-modal-body">
-          <div class="progress-steps-grid">
-            ${steps.map(s => `
-              <div class="progress-step-item is-${s.status}">
-                <span class="progress-step-dot">${s.status === 'done' ? '✓' : s.status === 'running' ? '⟳' : '•'}</span>
-                <span>${escapeHtml(s.label)}</span>
+        <div class="alert-split">
+          <div class="alert-left">
+            <h2 id="progressModalTitle">${escapeHtml(title)}</h2>
+            <p class="alert-cause">${escapeHtml(activeStep?.label || 'Executing orchestrator pipeline step…')}</p>
+            <div class="alert-meta">
+              <span class="pill">Repository: ${escapeHtml(repoName)}</span>
+              ${run?.repository?.language ? `<span class="pill">Ecosystem: ${escapeHtml(run.repository.language)}</span>` : ''}
+              ${run?.llm?.provider ? `<span class="pill">Model: ${escapeHtml(run.llm.model || run.llm.provider)}</span>` : ''}
+            </div>
+            <span class="card-kicker">LIVE ORCHESTRATOR &amp; BUILD LOGS</span>
+            ${renderCodeEditor(recentLogs.join('\n'), { lang: 'js', label: 'orchestrator-pipeline.log' })}
+          </div>
+          <aside class="alert-advisor">
+            <div class="alert-advisor-head">
+              <div>
+                <small style="display:block;font:600 10px var(--mono);color:var(--coral);letter-spacing:0.08em;">DEPENDENCY &amp; COMPILE PIPELINE</small>
+                <h3>4-Stage Execution Checklist</h3>
               </div>
-            `).join('')}
-          </div>
-          <div class="progress-log-box">
-            ${recentLogs.map(line => `<div>${escapeHtml(line)}</div>`).join('')}
-          </div>
+              <span class="pill pill-live"><span class="spinner-inline"></span> Live</span>
+            </div>
+            <div class="advisor-body">
+              <ol class="advisor-steps">
+                ${steps.map((s, idx) => `
+                  <li style="${s.status === 'done' ? 'border-color:#00a651;background:rgba(0,166,81,0.08);' : s.status === 'running' ? 'border-color:var(--coral);background:rgba(217,119,87,0.1);' : 'opacity:0.65;'}">
+                    <span class="step-idx" style="${s.status === 'done' ? 'background:#00a651;color:#fff;' : s.status === 'running' ? 'background:var(--coral);color:#fff;' : ''}">${s.status === 'done' ? '✓' : idx + 1}</span>
+                    <span>${escapeHtml(s.label.replace(/^\d+\.\s*/, ''))} <strong style="margin-left:6px;font:700 10px var(--mono);color:${s.status === 'done' ? '#00a651' : s.status === 'running' ? 'var(--coral)' : 'var(--muted)'};">${s.status.toUpperCase()}</strong></span>
+                  </li>
+                `).join('')}
+              </ol>
+              <div class="advisor-rec">
+                <span>Compile Policy:</span>
+                <strong>Dependencies &amp; Build Verified Before Tests</strong>
+              </div>
+            </div>
+          </aside>
         </div>
-        <div class="progress-modal-foot">
-          <span style="font:500 11.5px var(--mono);color:var(--muted);">Never testing uncompiled code · dependencies &amp; build verified first</span>
-          <button type="button" class="btn btn-subtle btn-sm" id="minimizeProgressBtn">Minimize to Telemetry</button>
+        <div class="alert-actions">
+          <button type="button" class="btn btn-subtle" data-minimize-progress="1" style="margin-left:auto;">Minimize to Telemetry</button>
         </div>
       </section>
     </div>
   `;
 
-  const logBox = root.querySelector('.progress-log-box');
-  if (logBox) logBox.scrollTop = logBox.scrollHeight;
-  root.querySelector('#minimizeProgressBtn')?.addEventListener('click', () => {
-    state.minimizedProgressKey = progressKey;
-    root.innerHTML = '';
+  root.querySelectorAll('[data-minimize-progress]').forEach(btn => {
+    btn.onclick = () => {
+      state.minimizedProgressKey = progressKey;
+      root.innerHTML = '';
+    };
   });
 }
 
@@ -1742,9 +1779,21 @@ async function handleStartRun() {
   soundEngine.start();
   state.busyAction = true;
   state.bootstrappingIntake = true;
+  state.bootstrappingRun = null;
   state.minimizedProgressKey = null;
+  const previousTopRunId = state.runs?.[0]?.id || null;
   renderStageFooter();
   renderProgressModal();
+  // Poll real live intake/dependency/compile events while POST /api/v1/factory-runs is executing
+  const pollTimer = setInterval(async () => {
+    try {
+      const latestRuns = await api('/api/v1/factory-runs');
+      if (Array.isArray(latestRuns) && latestRuns[0] && latestRuns[0].id !== previousTopRunId) {
+        state.bootstrappingRun = latestRuns[0];
+        renderProgressModal();
+      }
+    } catch { /* ignore transient poll error */ }
+  }, 900);
   try {
     const f = state.intakeForm;
     const payload = {
@@ -1774,8 +1823,10 @@ async function handleStartRun() {
   } catch (error) {
     alert(`Failed to start run: ${error.message}`);
   } finally {
+    clearInterval(pollTimer);
     state.busyAction = false;
     state.bootstrappingIntake = false;
+    state.bootstrappingRun = null;
     renderStageFooter();
     renderProgressModal();
   }

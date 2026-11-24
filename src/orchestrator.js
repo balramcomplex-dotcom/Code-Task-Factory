@@ -590,34 +590,51 @@ async function startRun(input = {}) {
   const llmConfig = resolveRunLlm(runId, input.llm || {});
   const resolvedProvider = resolveProvider(llmConfig);
 
+  // Pre-register the run in runs.json immediately so live UI polling/SSE sees real step-by-step intake & dependency logs
+  const targetLabel = input.repository_url || input.local_path || 'fixture-repo';
+  const initialRunRecord = {
+    id: runId,
+    status: 'RUNNING',
+    stage: 'INTAKE',
+    currentStation: 'INTAKE',
+    executionMode,
+    createdAt: new Date().toISOString(),
+    repository: { source: targetLabel, sourceCommit: null, baseline: { status: 'RUNNING' } },
+    policyId: policy.policy_id,
+    validationProfileId: validationProfile.profile_id,
+    validationProfile: validationProfile.name,
+    validationChecks: validationProfile.checks_json,
+    targetAccepted: input.targetAccepted || policy.config_json.targetAccepted,
+    candidateBudget: policy.config_json.candidateBudget,
+    maxRepairAttempts: policy.config_json.maxRepairAttempts,
+    difficultyDistribution: policy.config_json.difficulty,
+    llm: {
+      provider: resolvedProvider,
+      model: llmConfig.model,
+      endpoint: llmConfig.endpoint,
+      configured: resolvedProvider !== 'local-contract'
+    },
+    events: [
+      { stage: 'INTAKE', status: 'RUNNING', message: `Cloning / isolating workspace for ${targetLabel}...`, at: new Date().toISOString() }
+    ],
+    logs: [
+      { stage: 'INTAKE', status: 'RUNNING', message: `Cloning / isolating workspace for ${targetLabel}...`, at: new Date().toISOString() }
+    ],
+    proposals: [],
+    tasks: [],
+    accepted: 0,
+    rejected: 0,
+    alerts: [],
+    activeBlocker: null
+  };
+  const preRuns = readRawRuns();
+  preRuns.unshift(initialRunRecord);
+  writeRawRuns(preRuns);
+
   let repository;
   try {
     repository = await intakeRepository(input, runId);
   } catch (error) {
-    const failedRun = {
-      id: runId,
-      status: 'BLOCKED',
-      stage: 'INTAKE',
-      currentStation: 'INTAKE',
-      executionMode,
-      createdAt: new Date().toISOString(),
-      repository: { source: input.repository_url || input.local_path || 'unknown', sourceCommit: null, baseline: { status: 'FAIL' } },
-      policyId: policy.policy_id,
-      validationProfileId: validationProfile.profile_id,
-      validationProfile: validationProfile.name,
-      targetAccepted: input.targetAccepted || policy.config_json.targetAccepted,
-      candidateBudget: policy.config_json.candidateBudget,
-      maxRepairAttempts: policy.config_json.maxRepairAttempts,
-      difficultyDistribution: policy.config_json.difficulty,
-      llm: { provider: resolvedProvider, model: llmConfig.model, configured: resolvedProvider !== 'local-contract' },
-      events: [],
-      logs: [],
-      proposals: [],
-      tasks: [],
-      accepted: 0,
-      rejected: 0,
-      alerts: []
-    };
     const blocker = createBlocker({
       station: 'INTAKE',
       code: 'REPOSITORY_INACCESSIBLE',
@@ -627,19 +644,30 @@ async function startRun(input = {}) {
       logs: error.stack || error.message,
       allowedActions: ['DISMISS_ALERT']
     });
-    failedRun.activeBlocker = blocker;
-    failedRun.alerts = [blocker];
-    failedRun.failureReason = error.message;
-    pushEvent(failedRun, { type: 'ALERT', stage: 'INTAKE', status: 'BLOCKED', message: error.message, alert: blocker });
-    const runs = readRawRuns();
-    runs.unshift(failedRun);
-    writeRawRuns(runs);
-    return enrichRun(failedRun);
+    return updateRun(runId, failedRun => {
+      failedRun.status = 'BLOCKED';
+      failedRun.activeBlocker = blocker;
+      failedRun.alerts = [blocker];
+      failedRun.failureReason = error.message;
+      pushEvent(failedRun, { type: 'ALERT', stage: 'INTAKE', status: 'BLOCKED', message: error.message, alert: blocker });
+    });
   }
+
+  updateRun(runId, r => {
+    r.repository = repository;
+    const prof = repository.staticProfile;
+    pushEvent(r, { stage: 'INTAKE', status: 'COMPLETED', message: `Pinned ${repository.source} @ ${repository.sourceCommit} (${repository.files?.length || 0} files, ${repository.language})` });
+    if (prof?.manifest) {
+      pushEvent(r, { stage: 'STATIC_PROFILE', status: 'COMPLETED', message: `Static Profiler: ${prof.manifest.packageName} · manager=${prof.manifest.packageManager} · runner=${prof.manifest.testRunner} · publicSymbols=${prof.publicApi?.alreadyImplementedSymbols?.length || 0}` });
+    }
+  });
 
   const intakeDepLogs = [];
   const baseline = await runBaseline(repository, runId, msg => {
-    intakeDepLogs.push({ stage: 'DEPS_INSTALL', status: 'COMPLETED', message: msg, at: new Date().toISOString() });
+    const stageTag = /Compiling|Compiled/i.test(msg) ? 'COMPILE_BUILD' : 'DEPS_INSTALL';
+    const entry = { stage: stageTag, status: 'COMPLETED', message: msg, at: new Date().toISOString() };
+    intakeDepLogs.push(entry);
+    updateRun(runId, r => { pushEvent(r, entry); });
   });
   repository.baseline = baseline;
 
@@ -703,7 +731,7 @@ async function startRun(input = {}) {
     activeBlocker: null
   };
 
-  const runs = readRawRuns();
+  const runs = readRawRuns().filter(r => r.id !== runId);
   runs.unshift(run);
   writeRawRuns(runs);
 
