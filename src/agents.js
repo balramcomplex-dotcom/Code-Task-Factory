@@ -5,6 +5,7 @@ require('dotenv').config();
 const { loadAgentDefinitions, loadActivePrompts } = require('./db-store');
 const { normalizeProposals } = require('./discovery');
 const { recordLlmExchange } = require('./llm-tracker');
+const { verifyAndHealGeneratedSource } = require('./syntax-gate');
 const providerControllers = new Set();
 function providerController(signal) { const controller = new AbortController(); providerControllers.add(controller); if (signal) signal.addEventListener('abort', () => controller.abort(), { once: true }); return controller; }
 function abortProviderRequests() { for (const controller of providerControllers) controller.abort(); }
@@ -340,19 +341,23 @@ async function runSpecificationPipeline(repo, tasks, llmConfig = {}, progress = 
   return { agents: specifications, specifications, provider: provider(llmConfig), model: model(llmConfig) };
 }
 
-function summarizeSourceFile(rawContent, filePath) {
-  if (rawContent.length <= 1800) return rawContent;
-  // For large existing files, extract only imports and top-level class/function signatures
-  // so LLMs never copy a mid-docstring truncated slice back into generated code.
+function extractPublicSymbols(rawContent, filePath) {
   const lines = rawContent.split(/\r?\n/);
-  const sigs = [];
+  const classes = [];
+  const functions = [];
   for (const line of lines) {
-    if (/^\s*(import |from |def |class |export |function |const \w+\s*=|module\.exports|#include |struct |namespace )/.test(line)) {
-      sigs.push(line);
-      if (sigs.length >= 40) break;
-    }
+    // Only match column-0 top-level declarations (never indented docstring prose!)
+    const cls = line.match(/^(?:export\s+)?class\s+([A-Za-z_]\w*)/);
+    if (cls && !classes.includes(cls[1])) classes.push(cls[1]);
+    const fn = line.match(/^(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:def|function)\s+([A-Za-z_]\w*)/);
+    if (fn && !fn[1].startsWith('_') && !functions.includes(fn[1])) functions.push(fn[1]);
   }
-  return `# Structural summary of existing ${filePath} (${lines.length} lines — do NOT copy this file; create a new standalone module)\n${sigs.join('\n')}`;
+  return {
+    path: filePath,
+    lineCount: lines.length,
+    classes: classes.slice(0, 20),
+    functions: functions.slice(0, 25)
+  };
 }
 
 function readSourceContext(repo, tasks) {
@@ -366,9 +371,24 @@ function readSourceContext(repo, tasks) {
       const stat = fs.statSync(resolved);
       if (!stat.isFile()) return null;
       const rel = path.relative(root, resolved);
-      return { path: rel, content: summarizeSourceFile(fs.readFileSync(resolved, 'utf8'), rel) };
+      // Pass structured symbol metadata (never raw/pseudo-code chunks that small models copy verbatim into generated files)
+      return extractPublicSymbols(fs.readFileSync(resolved, 'utf8'), rel);
     } catch { return null; }
   }).filter(Boolean);
+}
+
+function validateAndHealFiles(files) {
+  const healed = [];
+  const errors = [];
+  for (const f of files) {
+    if (!f || typeof f.path !== 'string' || typeof f.content !== 'string') continue;
+    const check = verifyAndHealGeneratedSource(f.path, f.content);
+    if (!check.ok) {
+      errors.push(`${f.path}: ${check.error}${check.snippet ? ` -> ${check.snippet}` : ''}`);
+    }
+    healed.push({ ...f, content: check.content });
+  }
+  return { files: healed, errors };
 }
 
 function collectFiles(output) {
@@ -422,7 +442,7 @@ async function runBuildPipeline(repo, tasks, specifications, llmConfig = {}, pro
     const existingFiles = readSourceContext(repo, [task]);
     const label = `${task.displayId || task.id} (${i + 1}/${tasks.length})`;
     const coderAgent = { ...get('solution-coder'), name: `Solution Coder · ${label}` };
-    const run = await runAgent(
+    let run = await runAgent(
       coderAgent,
       prompt('solution-coder'),
       { mode: 'implementation', repository: repo.sourceCommit, repositoryLanguage: repo.language, moduleSystem: conventions.moduleSystem, testRunner: conventions.testRunner, installedDependencies: conventions.installedDependencies, fileList, repairFeedback, specification: spec, existingFiles },
@@ -431,9 +451,25 @@ async function runBuildPipeline(repo, tasks, specifications, llmConfig = {}, pro
       progress,
       signal
     );
+    let checked = validateAndHealFiles(collectFiles(run.output));
+    if (checked.errors.length && provider(llmConfig) !== 'local-contract') {
+      const syntaxFeedback = `Compiler/AST pre-check failed BEFORE validation: ${checked.errors.join(' | ')}. Rewrite the file(s) from scratch as clean, syntactically valid standalone code.`;
+      progress({ stage: 'CODING', agentId: 'solution-coder', agentName: coderAgent.name, status: 'RUNNING', message: `AST compiler pre-check caught syntax error in ${label}; running targeted syntax repair` });
+      run = await runAgent(
+        { ...coderAgent, name: `${coderAgent.name} · AST Repair` },
+        prompt('solution-coder'),
+        { mode: 'implementation', repository: repo.sourceCommit, repositoryLanguage: repo.language, moduleSystem: conventions.moduleSystem, testRunner: conventions.testRunner, installedDependencies: conventions.installedDependencies, fileList, repairFeedback: syntaxFeedback, specification: spec, existingFiles },
+        () => ({ patches: [{ taskId: task.id, files: task.sourceFiles || [], status: 'GENERATED' }] }),
+        llmConfig,
+        progress,
+        signal
+      );
+      checked = validateAndHealFiles(collectFiles(run.output));
+    }
+    if (checked.files.length) run.output = { ...(run.output || {}), files: checked.files };
     codingRuns.push(run);
-    codingFiles.push(...collectFiles(run.output));
-    codingPatches.push({ taskId: task.id, output: run.output, files: collectFiles(run.output) });
+    codingFiles.push(...checked.files);
+    codingPatches.push({ taskId: task.id, output: run.output, files: checked.files });
   }
 
   const testingRuns = [];
@@ -451,7 +487,7 @@ async function runBuildPipeline(repo, tasks, specifications, llmConfig = {}, pro
     const existingFiles = readSourceContext(repo, [task]);
     const label = `${task.displayId || task.id} (${i + 1}/${tasks.length})`;
     const testerAgent = { ...get('test-designer'), name: `Test Designer · ${label}` };
-    const run = await runAgent(
+    let run = await runAgent(
       testerAgent,
       prompt('test-designer'),
       { mode: 'test-design', repository: repo.sourceCommit, repositoryLanguage: repo.language, moduleSystem: conventions.moduleSystem, testRunner: conventions.testRunner, installedDependencies: conventions.installedDependencies, fileList, repairFeedback, specification: spec, existingFiles, referenceSolutionHidden: true },
@@ -460,9 +496,25 @@ async function runBuildPipeline(repo, tasks, specifications, llmConfig = {}, pro
       progress,
       signal
     );
+    let checked = validateAndHealFiles(collectFiles(run.output));
+    if (checked.errors.length && provider(llmConfig) !== 'local-contract') {
+      const syntaxFeedback = `Compiler/AST pre-check failed BEFORE validation: ${checked.errors.join(' | ')}. Rewrite the test file(s) from scratch as clean, syntactically valid standalone pytest/test code.`;
+      progress({ stage: 'TESTING', agentId: 'test-designer', agentName: testerAgent.name, status: 'RUNNING', message: `AST compiler pre-check caught syntax error in ${label}; running targeted syntax repair` });
+      run = await runAgent(
+        { ...testerAgent, name: `${testerAgent.name} · AST Repair` },
+        prompt('test-designer'),
+        { mode: 'test-design', repository: repo.sourceCommit, repositoryLanguage: repo.language, moduleSystem: conventions.moduleSystem, testRunner: conventions.testRunner, installedDependencies: conventions.installedDependencies, fileList, repairFeedback: syntaxFeedback, specification: spec, existingFiles, referenceSolutionHidden: true },
+        () => ({ suites: [{ taskId: task.id, checks: task.checks || [], status: 'GENERATED' }] }),
+        llmConfig,
+        progress,
+        signal
+      );
+      checked = validateAndHealFiles(collectFiles(run.output));
+    }
+    if (checked.files.length) run.output = { ...(run.output || {}), files: checked.files };
     testingRuns.push(run);
-    testingFiles.push(...collectFiles(run.output));
-    testingSuites.push({ taskId: task.id, output: run.output, files: collectFiles(run.output) });
+    testingFiles.push(...checked.files);
+    testingSuites.push({ taskId: task.id, output: run.output, files: checked.files });
   }
 
   const coding = {
