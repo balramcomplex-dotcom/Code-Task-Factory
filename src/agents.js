@@ -78,6 +78,35 @@ async function callGemini(prompt, input, config, signal) {
   } finally { providerControllers.delete(controller); }
 }
 
+function extractFilesFromMalformedJson(text) {
+  // Recover {"files":[{"path":"...","content":"..."}]} when an LLM leaves unescaped quotes (e.g. Python """ docstrings) inside "content"
+  const pathRe = /"path"\s*:\s*"([^"]+)"\s*,\s*"content"\s*:\s*"/g;
+  const matches = [...text.matchAll(pathRe)];
+  if (!matches.length) return null;
+  const files = [];
+  for (let i = 0; i < matches.length; i++) {
+    const m = matches[i];
+    const filePath = m[1];
+    const contentStart = m.index + m[0].length;
+    const searchLimit = i + 1 < matches.length ? matches[i + 1].index : text.length;
+    const chunk = text.slice(contentStart, searchLimit);
+    // Find the closing `"` of the content value right before `}` (and `,` or `]`)
+    const closeMatch = chunk.match(/"\s*\}\s*(?:,\s*\{|\s*\])[^]*$/);
+    if (!closeMatch) continue;
+    const rawContent = chunk.slice(0, closeMatch.index);
+    const decoded = rawContent
+      .replace(/\\n/g, '\n')
+      .replace(/\\r/g, '\r')
+      .replace(/\\t/g, '\t')
+      .replace(/\\"/g, '"')
+      .replace(/\\\\/g, '\\');
+    if (decoded.trim().length > 0) {
+      files.push({ path: filePath, content: decoded });
+    }
+  }
+  return files.length ? { files } : null;
+}
+
 function parseAgentJson(rawText, providerLabel, doneReason = '') {
   const trimmed = String(rawText || '').trim();
   const unwrapped = trimmed.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
@@ -99,6 +128,8 @@ function parseAgentJson(rawText, providerLabel, doneReason = '') {
     const sliced = tryParse(unwrapped.slice(first, last + 1));
     if (sliced !== null) return sliced;
   }
+  const recoveredFiles = extractFilesFromMalformedJson(unwrapped);
+  if (recoveredFiles) return recoveredFiles;
   if (doneReason === 'length' || doneReason === 'MAX_TOKENS') {
     throw new Error(`${providerLabel} output was truncated at token limit (${doneReason}) before closing JSON (${unwrapped.slice(0, 120)}…)`);
   }
