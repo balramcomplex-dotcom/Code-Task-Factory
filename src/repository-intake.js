@@ -13,6 +13,7 @@ function filesIn(root) { const found = []; const walk = dir => { for (const name
 
 function detectEcosystem(root) {
   const has = name => fs.existsSync(path.join(root, name));
+  if (has('pnpm-lock.yaml') || has('pnpm-workspace.yaml')) return { language: 'javascript', testCommands: ['pnpm test'] };
   if (has('package.json')) return { language: 'javascript', testCommands: ['npm test'] };
   if (has('CMakeLists.txt')) {
     return { language: 'cpp', testCommands: ['cmake -S . -B .forge-build -DCMAKE_BUILD_TYPE=Release && cmake --build .forge-build --parallel 2 && ctest --test-dir .forge-build --output-on-failure'] };

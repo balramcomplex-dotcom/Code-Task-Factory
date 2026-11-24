@@ -123,10 +123,10 @@ function buildEnvironmentDockerfile(run) {
     : `COPY . /workspace`;
   return [
     `FROM node:22-alpine`,
-    `RUN apk add --no-cache git`,
+    `RUN apk add --no-cache git && corepack enable`,
     `WORKDIR /workspace`,
     cloneStep,
-    `RUN if [ ! -d node_modules ] && [ -f package.json ]; then (npm ci --no-audit --no-fund || npm install --no-audit --no-fund); fi`,
+    `RUN if [ -f pnpm-lock.yaml ] || [ -f pnpm-workspace.yaml ]; then pnpm install --no-frozen-lockfile && (pnpm run build || true); elif [ -f yarn.lock ]; then yarn install; elif [ ! -d node_modules ] && [ -f package.json ]; then (npm ci --no-audit --no-fund || npm install --no-audit --no-fund); fi`,
     `ENV NODE_ENV=test`,
     ``
   ].join('\n');
