@@ -434,9 +434,22 @@ function materializeAgentOutput(run, output, { protectPaths = new Set(), onPolic
       const base = path.basename(cleaned);
       cleaned = path.join(dir, `forge-feature-${base}`);
     }
-    const target = path.resolve(root, cleaned);
+    let target = path.resolve(root, cleaned);
     if (!(target === root || target.startsWith(`${root}${path.sep}`))) {
       throw new Error(`Generated file escapes repository root: ${file.path}`);
+    }
+    // Guard against LLM truncating large existing repository files (e.g. overwriting a 35KB file with a 2.5KB preview)
+    if (!isTestBatch && fs.existsSync(target) && fs.statSync(target).isFile()) {
+      const existingSize = fs.statSync(target).size;
+      if (existingSize > 2000 && Buffer.byteLength(file.content, 'utf8') < existingSize * 0.6) {
+        const dir = path.dirname(cleaned);
+        const base = path.basename(cleaned);
+        cleaned = path.join(dir, `forge_feature_${base}`);
+        target = path.resolve(root, cleaned);
+        if (typeof onPolicyFix === 'function') {
+          onPolicyFix(cleaned, [`prevented truncation of large existing file (${existingSize} bytes); redirected to additive module ${cleaned}`]);
+        }
+      }
     }
     fs.mkdirSync(path.dirname(target), { recursive: true });
     let content = file.content;

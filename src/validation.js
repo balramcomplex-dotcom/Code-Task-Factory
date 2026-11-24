@@ -70,7 +70,13 @@ async function execShellCheck(checkName, file, args, cwd, expectedExitCode, time
   }
 }
 
-function mutateSourceContent(source) {
+function mutateSourceContent(source, filePath = '') {
+  if (/\.py$/i.test(filePath)) {
+    if (/return\s+True\b/.test(source)) return source.replace(/return\s+True\b/, 'return False');
+    if (/return\s+False\b/.test(source)) return source.replace(/return\s+False\b/, 'return True');
+    if (/==/.test(source)) return source.replace(/==/, '!=');
+    return `${source}\n# FORGE_MUTANT_INJECTION\nraise RuntimeError('FORGE intentional mutant failure')\n`;
+  }
   if (/return\s+true\b/.test(source)) return source.replace(/return\s+true\b/, 'return false');
   if (/return\s+false\b/.test(source)) return source.replace(/return\s+false\b/, 'return true');
   if (/===/.test(source)) return source.replace(/===/, '!==');
@@ -79,7 +85,13 @@ function mutateSourceContent(source) {
   return `${source}\n// FORGE_MUTANT_INJECTION\nthrow new Error('FORGE intentional mutant failure');\n`;
 }
 
-function detectTestRunnerCommand(repoPath, testFiles) {
+function detectTestRunnerCommand(repoPath, testFiles, language = 'javascript') {
+  if (language === 'python') {
+    return { bin: 'python3', args: ['-m', 'pytest', '-x', '-q', ...testFiles] };
+  }
+  if (language === 'cpp') {
+    return { bin: 'ctest', args: ['--test-dir', '.forge-build', '--output-on-failure'] };
+  }
   const pkgPath = path.join(repoPath, 'package.json');
   if (fs.existsSync(pkgPath)) {
     try {
@@ -90,6 +102,10 @@ function detectTestRunnerCommand(repoPath, testFiles) {
         const localJest = path.join(repoPath, 'node_modules', '.bin', 'jest');
         if (fs.existsSync(localJest)) return { bin: localJest, args: ['--runInBand', ...testFiles] };
         return { bin: 'npx', args: ['--no-install', 'jest', '--runInBand', ...testFiles] };
+      }
+      if (deps.vitest || testScript.includes('vitest')) {
+        const localVitest = path.join(repoPath, 'node_modules', '.bin', 'vitest');
+        if (fs.existsSync(localVitest)) return { bin: localVitest, args: ['run', ...testFiles] };
       }
     } catch { /* fall through */ }
   }
@@ -121,7 +137,7 @@ async function runDynamicTaskValidation(runId, task, profile, repository) {
 
   const testFiles = [...new Set((task.testFiles || []).map(f => path.resolve(repoPath, f)).filter(f => fs.existsSync(f)))];
   const implFiles = [...new Set((task.implementationFiles || []).map(f => path.resolve(repoPath, f)).filter(f => fs.existsSync(f)))];
-  const runner = detectTestRunnerCommand(repoPath, testFiles);
+  const runner = detectTestRunnerCommand(repoPath, testFiles, repository.language);
 
   // 2. Feature Discrimination (test suite must exist and fail against unmodified baseline)
   if (!testFiles.length) {
@@ -158,7 +174,7 @@ async function runDynamicTaskValidation(runId, task, profile, repository) {
   } else {
     const backups = implFiles.map(file => ({ file, content: fs.readFileSync(file, 'utf8') }));
     try {
-      for (const { file, content } of backups) fs.writeFileSync(file, mutateSourceContent(content), 'utf8');
+      for (const { file, content } of backups) fs.writeFileSync(file, mutateSourceContent(content, file), 'utf8');
       const mutCheck = await execShellCheck('mutation_sensitivity', runner.bin, runner.args, repoPath, 'NON_ZERO', timeout);
       results.push(mutCheck);
     } finally {

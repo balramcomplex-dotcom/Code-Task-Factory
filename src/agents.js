@@ -103,17 +103,21 @@ async function runAgent(agent, prompt, input, outputFactory, llmConfig, progress
     prompt = { ...prompt, system_prompt: `${prompt.system_prompt} Return JSON with keys: taskId, title, requirements (non-empty array of concrete strings), acceptanceCriteria (non-empty array of testable strings), implementationNotes (string).` };
   }
   if (agent?.id === 'solution-coder' && input?.mode === 'implementation' && prompt) {
-    const modRule = input.moduleSystem === 'commonjs' ? ' CRITICAL: Repository uses CommonJS (require/module.exports). NEVER use ESM import/export syntax.' : '';
-    const depsRule = Array.isArray(input.installedDependencies) ? ` Only import Node built-ins, files from fileList, or these installed packages: [${input.installedDependencies.join(', ')}].` : '';
+    const isJs = input.repositoryLanguage === 'javascript';
+    const modRule = isJs && input.moduleSystem === 'commonjs' ? ' CRITICAL: Repository uses CommonJS (require/module.exports). NEVER use ESM import/export syntax.' : '';
+    const depsRule = isJs && Array.isArray(input.installedDependencies) ? ` Only import Node built-ins, files from fileList, or these installed packages: [${input.installedDependencies.join(', ')}].` : '';
+    const additiveRule = ' CRITICAL SAFETY RULE: NEVER overwrite or truncate existing large repository files (existingFiles are truncated previews). Instead, create a NEW self-contained feature module file in the repository source directory that cleanly extends/imports the existing codebase while keeping all existing files untouched.';
     const repairRule = input.repairFeedback ? ` Previous validation failed with: ${input.repairFeedback}. Fix this exact issue.` : '';
-    prompt = { ...prompt, system_prompt: `${prompt.system_prompt} Return JSON with a files array. Every item must be {path,content}; content must be the complete file contents to write into the repository. Do not return only file names or metadata.${modRule}${depsRule}${repairRule}` };
+    prompt = { ...prompt, system_prompt: `${prompt.system_prompt} Return JSON with a files array. Every item must be {path,content}; content must be complete, syntactically valid source code.${additiveRule}${modRule}${depsRule}${repairRule}` };
   }
   if (agent?.id === 'test-designer' && input?.mode === 'test-design' && prompt) {
-    const modRule = input.moduleSystem === 'commonjs' ? ' CRITICAL: Repository uses CommonJS (require/module.exports). NEVER use ESM import/export syntax.' : '';
+    const isJs = input.repositoryLanguage === 'javascript';
+    const modRule = isJs && input.moduleSystem === 'commonjs' ? ' CRITICAL: Repository uses CommonJS (require/module.exports). NEVER use ESM import/export syntax.' : '';
     const runnerRule = input.testRunner ? ` Use ${input.testRunner} syntax matching the repository test suite.` : '';
-    const depsRule = Array.isArray(input.installedDependencies) ? ` Compute exact relative require() paths from your test file path to files in fileList. NEVER import third-party packages outside installedDependencies: [${input.installedDependencies.join(', ')}].` : '';
-    const repairRule = input.repairFeedback ? ` Previous validation failed with: ${input.repairFeedback}. Fix this exact issue and avoid duplicate variable declarations.` : '';
-    prompt = { ...prompt, system_prompt: `${prompt.system_prompt} Return JSON with a files array. Every item must be {path,content}; content must be the complete test file contents to write into the repository.${modRule}${runnerRule}${depsRule}${repairRule}` };
+    const depsRule = isJs && Array.isArray(input.installedDependencies) ? ` Compute exact relative require() paths from your test file path to files in fileList. NEVER import third-party packages outside installedDependencies: [${input.installedDependencies.join(', ')}].` : '';
+    const newTestRule = ' Create a NEW dedicated test file (do NOT overwrite existing test files) that tests the new feature requirements independently.';
+    const repairRule = input.repairFeedback ? ` Previous validation failed with: ${input.repairFeedback}. Fix this exact issue.` : '';
+    prompt = { ...prompt, system_prompt: `${prompt.system_prompt} Return JSON with a files array. Every item must be {path,content}; content must be complete, syntactically valid test code.${newTestRule}${modRule}${runnerRule}${depsRule}${repairRule}` };
   }
   if (signal?.aborted) throw new Error('Execution cancelled by operator');
   const selectedProvider = provider(llmConfig); const started = Date.now();
