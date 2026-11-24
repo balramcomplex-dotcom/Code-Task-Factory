@@ -180,7 +180,8 @@ const state = {
     provider: 'local-contract',
     model: 'local-deterministic',
     endpoint: 'http://127.0.0.1:11434',
-    apiKey: ''
+    apiKey: '',
+    targetAccepted: 5
   },
   eventSource: null,
   pollTimer: null,
@@ -535,6 +536,11 @@ function renderIntake(run) {
         <div class="field">
           <label for="inApiKey">Gemini API Key</label>
           <input id="inApiKey" type="password" value="${escapeHtml(f.apiKey)}" placeholder="${f.provider === 'gemini' ? 'Required for Gemini' : 'Not required'}" ${f.provider !== 'gemini' ? 'disabled' : ''}>
+        </div>
+        <div class="field">
+          <label for="inTargetAccepted">Target tasks</label>
+          <input id="inTargetAccepted" type="number" min="1" max="100" step="1" value="${Number(f.targetAccepted) || 5}" aria-describedby="inTargetAcceptedHelp">
+          <small id="inTargetAcceptedHelp">Default: 5. Choose how many approved tasks the factory should build.</small>
         </div>
         <div class="policy-pills">
           <span class="pill">${escapeHtml(readyText)}</span>
@@ -1507,6 +1513,11 @@ function bindStageEvents() {
   $('#inModel')?.addEventListener('input', e => { state.intakeForm.model = e.target.value; });
   $('#inEndpoint')?.addEventListener('input', e => { state.intakeForm.endpoint = e.target.value; });
   $('#inApiKey')?.addEventListener('input', e => { state.intakeForm.apiKey = e.target.value; });
+  $('#inTargetAccepted')?.addEventListener('input', e => {
+    const value = Math.max(1, Math.min(100, Number.parseInt(e.target.value, 10) || 5));
+    state.intakeForm.targetAccepted = value;
+    e.target.value = value;
+  });
 
   // Station 02 proposal decisions
   document.querySelectorAll('[data-prop-id]').forEach(btn => {
@@ -1628,7 +1639,7 @@ async function handleStartRun() {
       repository_url: f.repositoryUrl.trim() || undefined,
       local_path: f.repositoryUrl.trim() ? undefined : (f.localPath.trim() || 'fixture-repo'),
       ref: f.ref.trim() || 'main',
-      targetAccepted: 5,
+      targetAccepted: Math.max(1, Math.min(100, Number.parseInt(f.targetAccepted, 10) || 5)),
       executionMode: state.executionMode,
       llm: {
         provider: f.provider,

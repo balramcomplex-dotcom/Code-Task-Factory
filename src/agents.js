@@ -58,6 +58,7 @@ function parseAgentJson(rawText, providerLabel, doneReason = '') {
 async function callOllama(prompt, input, config, signal) {
   const selected = normalizeConfig(config);
   const timeoutMs = Number(process.env.OLLAMA_TIMEOUT_MS || 180000);
+  const numPredict = Number(config.numPredict || process.env.OLLAMA_NUM_PREDICT || 8192);
   let response;
   let timedOut = false;
   const controller = providerController(signal);
@@ -71,7 +72,7 @@ async function callOllama(prompt, input, config, signal) {
         model: selected.model,
         stream: false,
         format: 'json',
-        options: { temperature: 0.1, num_predict: 4096 },
+        options: { temperature: 0.1, num_predict: numPredict },
         messages: [
           { role: 'system', content: prompt.system_prompt },
           { role: 'user', content: JSON.stringify(input) }
@@ -148,7 +149,8 @@ async function runAgentPipeline(repo, tasks, policy = { config_json: { targetAcc
 
 async function runDiscoveryPipeline(repo, policy = { config_json: { targetAccepted: 5, candidateBudget: 15 } }, llmConfig = {}, progress = () => {}, signal) {
   const agents = await loadAgentDefinitions(); const prompts = await loadActivePrompts(); const get = id => agents.find(agent => agent.id === id); const prompt = id => prompts.find(item => item.agent_id === id);
-  const analyst = await runAgent(get('repo-analyst'), prompt('repo-analyst'), { mode: 'repository-discovery', sourceCommit: repo.sourceCommit, path: repo.path, language: repo.language, files: repo.files, tests: repo.tests, testCommands: repo.testCommands, baseline: repo.baseline }, () => ({ architecture: 'Repository profile derived from the supplied snapshot', languages: [repo.language], files: repo.files, tests: repo.tests, baseline: repo.baseline }), llmConfig, progress, signal);
+  const fileList = (repo.files || []).slice(0, 200);
+  const analyst = await runAgent(get('repo-analyst'), prompt('repo-analyst'), { mode: 'repository-discovery', sourceCommit: repo.sourceCommit, path: repo.path, language: repo.language, fileCount: (repo.files || []).length, files: fileList, tests: repo.tests, testCommands: repo.testCommands, baseline: repo.baseline }, () => ({ architecture: 'Repository profile derived from the supplied snapshot', languages: [repo.language], files: fileList, tests: repo.tests, baseline: repo.baseline }), llmConfig, progress, signal);
   const plannerPrompt = prompt('task-planner') || { system_prompt: 'Propose repository-specific coding opportunities as JSON.' };
   const planner = await runAgent(get('task-planner'), plannerPrompt, { mode: 'repository-discovery', repositoryProfile: analyst.output, target: policy.config_json.targetAccepted, candidateBudget: policy.config_json.candidateBudget, instruction: 'Do not reuse a catalog. Propose distinct opportunities grounded in this repository. Return {"proposals":[{"title","summary","family","difficulty","requirements":[],"acceptanceCriteria":[],"rationale","sourceFiles":[]}]}.' }, () => ({ proposals: normalizeProposals(null, repo) }), llmConfig, progress);
   return { analyst, planner, proposals: normalizeProposals(planner.output, repo), provider: provider(llmConfig), model: model(llmConfig) };

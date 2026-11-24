@@ -48,3 +48,26 @@ test('orchestrator creates structured blocker alerts with policy & recovery acti
   assert.equal(blocker.dismissed, false);
   assert.deepEqual(blocker.allowedActions, ['TRIGGER_REPAIR', 'QUARANTINE_AND_CONTINUE', 'DISMISS_ALERT']);
 });
+
+const { detectEcosystem } = require('../src/repository-intake');
+
+test('repository intake detects Node ecosystem and orchestrator does not deadlock step-by-step on baseline warning', () => {
+  const eco = detectEcosystem(require('node:path').join(__dirname, '..', 'fixture-repo'));
+  assert.equal(eco.language, 'javascript');
+  assert.deepEqual(eco.testCommands, ['npm test']);
+
+  const warnRun = {
+    id: 'run-warn-sm',
+    status: 'READY',
+    stage: 'INTAKE',
+    currentStation: 'INTAKE',
+    executionMode: 'step_by_step',
+    repository: { source: 'pallets/click', sourceCommit: 'deadbeef', baseline: { status: 'FAIL' } },
+    proposals: [],
+    tasks: [],
+    targetAccepted: 5
+  };
+  const machine = orchestrator.computeMachineState(warnRun);
+  assert.equal(machine.stations[0].summary, 'Baseline WARN');
+  assert.equal(machine.canAdvance, true);
+});

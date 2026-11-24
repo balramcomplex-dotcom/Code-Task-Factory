@@ -4,18 +4,28 @@ const { promisify } = require('node:util');
 const path = require('node:path');
 const exec = promisify(execFile);
 
+function selectDockerfile(repository, root) {
+  const lang = String(repository.language || '').toLowerCase();
+  if (lang === 'python') return { file: path.join(root, 'runner', 'Dockerfile.python'), requiredFile: null };
+  if (lang === 'cpp') return { file: path.join(root, 'runner', 'Dockerfile.cpp'), requiredFile: 'CMakeLists.txt' };
+  return { file: path.join(root, 'runner', 'Dockerfile'), requiredFile: 'package.json' };
+}
+
 async function runHarborOracle(repository, runId) {
   const image = `forge-oracle:${runId}`;
   const root = path.join(__dirname, '..');
   const started = Date.now();
-  const isPython = repository.language === 'python';
-  const dockerfile = path.join(root, 'runner', isPython ? 'Dockerfile.python' : 'Dockerfile');
+  const { file: dockerfile, requiredFile } = selectDockerfile(repository, root);
 
   // Fail fast with a clear message instead of an opaque in-container ENOENT
-  if (!isPython && !fs.existsSync(path.join(repository.path, 'package.json'))) {
+  if (requiredFile && !fs.existsSync(path.join(repository.path, requiredFile))) {
     return {
-      status: 'FAIL', image, command: 'preflight: package.json check', exitCode: 254, stdout: '',
-      stderr: `Harbor Oracle preflight failed: ${repository.path} has no package.json (workspace is missing or empty).`,
+      status: 'FAIL',
+      image,
+      command: `preflight: ${requiredFile} check`,
+      exitCode: 254,
+      stdout: '',
+      stderr: `Harbor Oracle preflight failed: ${repository.path} has no ${requiredFile} (workspace is missing or unsupported ecosystem: ${repository.language || 'unknown'}).`,
       durationMs: Date.now() - started
     };
   }

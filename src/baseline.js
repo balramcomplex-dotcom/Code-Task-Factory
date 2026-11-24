@@ -15,7 +15,7 @@ async function runBaseline(repository) {
       command: '(none detected)',
       exitCode: 127,
       stdout: '',
-      stderr: `No supported test runner detected for this repository (language: ${repository.language || 'unknown'}). FORGE supports Node.js repositories (package.json) and Python repositories (pytest) at intake.`,
+      stderr: `No supported test runner detected for this repository (language: ${repository.language || 'unknown'}). FORGE supports Node.js, Python, and CMake/Meson repositories at intake.`,
       durationMs: 0,
       environmentDigest: 'n/a'
     };
@@ -28,12 +28,19 @@ async function runBaseline(repository) {
     };
   }
 
-  const [file, ...args] = command.split(' ');
+  const steps = command.split(/\s*&&\s*/).map(step => step.trim()).filter(Boolean);
+  let stdout = '';
+  let stderr = '';
   try {
-    const result = await exec(file, args, { cwd: repository.path, timeout: 120000, maxBuffer: 4 * 1024 * 1024 });
-    return { status: 'PASS', command, exitCode: 0, stdout: result.stdout, stderr: result.stderr, durationMs: Date.now() - started, environmentDigest: `${repository.language || 'node'}-local` };
+    for (const step of steps) {
+      const [file, ...args] = step.split(/\s+/);
+      const result = await exec(file, args, { cwd: repository.path, timeout: 180000, maxBuffer: 8 * 1024 * 1024 });
+      stdout += result.stdout || '';
+      stderr += result.stderr || '';
+    }
+    return { status: 'PASS', command, exitCode: 0, stdout, stderr, durationMs: Date.now() - started, environmentDigest: `${repository.language || 'node'}-local` };
   } catch (error) {
-    return { status: 'FAIL', command, exitCode: typeof error.code === 'number' ? error.code : 1, stdout: error.stdout || '', stderr: error.stderr || error.message, durationMs: Date.now() - started, environmentDigest: `${repository.language || 'node'}-local` };
+    return { status: 'FAIL', command, exitCode: typeof error.code === 'number' ? error.code : 1, stdout: `${stdout}${error.stdout || ''}`, stderr: `${stderr}${error.stderr || error.message}`, durationMs: Date.now() - started, environmentDigest: `${repository.language || 'node'}-local` };
   }
 }
 

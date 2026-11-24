@@ -180,7 +180,7 @@ function computeMachineState(run) {
   const exported = run.status === 'ACCEPTED' || run.status === 'PARTIAL' || currentStation === 'EXPORT';
 
   const completionMap = {
-    INTAKE: baselinePassed,
+    INTAKE: Boolean(run.repository?.sourceCommit),
     DISCOVERY: approvedProposals.length > 0 && tasks.length > 0 && run.status !== 'AWAITING_APPROVAL',
     SPECIFY: specsReady && currentIdx > 2,
     BUILD: buildReady && currentIdx > 3,
@@ -190,7 +190,7 @@ function computeMachineState(run) {
   };
 
   const stationSummaries = {
-    INTAKE: baselinePassed ? 'Baseline PASS' : (run.repository?.baseline?.status === 'FAIL' ? 'Baseline FAIL' : 'Pending intake'),
+    INTAKE: baselinePassed ? 'Baseline PASS' : (run.repository?.baseline?.status === 'FAIL' ? 'Baseline WARN' : 'Pending intake'),
     DISCOVERY: proposals.length ? `${approvedProposals.length}/${proposals.length} approved` : 'Awaiting analysis',
     SPECIFY: tasks.length ? `${tasks.filter(t => t.specification || t.status !== 'PROPOSED').length}/${tasks.length} specs frozen` : 'Locked',
     BUILD: tasks.length ? `${tasks.filter(t => (t.artifacts?.length || 0) > 0 || (t.implementationFiles?.length || 0) > 0).length}/${tasks.length} built` : 'Locked',
@@ -232,9 +232,9 @@ function computeMachineState(run) {
   if (currentStation === 'INTAKE') {
     gates = [
       { label: 'Repository pinned', passed: Boolean(run.repository?.sourceCommit), detail: run.repository?.sourceCommit || 'pending' },
-      { label: 'Baseline tests PASS', passed: baselinePassed, detail: run.repository?.baseline?.status || 'pending' }
+      { label: 'Baseline check', passed: baselinePassed, detail: run.repository?.baseline?.status || 'pending' }
     ];
-    canAdvance = baselinePassed && !isRunning;
+    canAdvance = Boolean(run.repository?.sourceCommit) && !isRunning;
     nextActionLabel = 'Start Discovery →';
   } else if (currentStation === 'DISCOVERY') {
     gates = [
@@ -546,9 +546,12 @@ async function startRun(input = {}) {
 
   const run = {
     id: runId,
-    status: baseline.status === 'PASS' ? 'RUNNING' : 'BLOCKED',
-    stage: baseline.status === 'PASS' ? 'DISCOVERY' : 'INTAKE',
-    currentStation: baseline.status === 'PASS' ? 'DISCOVERY' : 'INTAKE',
+    // Baseline is evidence for the run, not a hard intake gate. A missing
+    // local test dependency must not prevent repository analysis and proposal
+    // generation; later validation still records the baseline result.
+    status: 'RUNNING',
+    stage: 'DISCOVERY',
+    currentStation: 'DISCOVERY',
     executionMode,
     createdAt: new Date().toISOString(),
     repository,
@@ -568,11 +571,11 @@ async function startRun(input = {}) {
     },
     events: [
       { stage: 'INTAKE', status: 'COMPLETED', message: `Pinned ${repository.sourceCommit}`, at: new Date().toISOString() },
-      { stage: 'INTAKE', status: baseline.status === 'PASS' ? 'COMPLETED' : 'FAILED', message: `Baseline ${baseline.status}: ${baseline.command}`, at: new Date().toISOString() }
+      { stage: 'INTAKE', status: baseline.status === 'PASS' ? 'COMPLETED' : 'WARNING', message: `Baseline ${baseline.status}: ${baseline.command}`, at: new Date().toISOString() }
     ],
     logs: [
       { stage: 'INTAKE', status: 'COMPLETED', message: `Pinned ${repository.sourceCommit}`, at: new Date().toISOString() },
-      { stage: 'INTAKE', status: baseline.status === 'PASS' ? 'COMPLETED' : 'FAILED', message: `Baseline ${baseline.status}: ${baseline.command}`, at: new Date().toISOString() }
+      { stage: 'INTAKE', status: baseline.status === 'PASS' ? 'COMPLETED' : 'WARNING', message: `Baseline ${baseline.status}: ${baseline.command}`, at: new Date().toISOString() }
     ],
     proposals: [],
     tasks: [],
@@ -581,28 +584,6 @@ async function startRun(input = {}) {
     alerts: [],
     activeBlocker: null
   };
-
-  if (baseline.status !== 'PASS') {
-    const blocker = createBlocker({
-      station: 'INTAKE',
-      code: 'BASELINE_FAILURE',
-      policyRule: 'failure-default-v1 (baselineFailure -> BLOCK)',
-      title: 'Baseline Test Suite Failed',
-      cause: `Baseline command exited with code ${baseline.exitCode}. Repository must pass its own tests before generating tasks.`,
-      command: baseline.command,
-      exitCode: baseline.exitCode,
-      logs: [baseline.stdout, baseline.stderr].filter(Boolean).join('\n'),
-      allowedActions: ['RETRY_STAGE', 'DISMISS_ALERT']
-    });
-    run.activeBlocker = blocker;
-    run.alerts = [blocker];
-    run.failureReason = blocker.cause;
-    pushEvent(run, { type: 'ALERT', stage: 'INTAKE', status: 'BLOCKED', message: blocker.cause, alert: blocker });
-    const runs = readRawRuns();
-    runs.unshift(run);
-    writeRawRuns(runs);
-    return enrichRun(run);
-  }
 
   const runs = readRawRuns();
   runs.unshift(run);
@@ -1442,18 +1423,10 @@ async function recover(runId, action, payload = {}) {
           r.stage = 'INTAKE';
           pushEvent(r, { stage: 'INTAKE', status: 'COMPLETED', message: `Baseline retry passed: ${baseline.command}` });
         } else {
-          const blocker = createBlocker({
-            station: 'INTAKE',
-            code: 'BASELINE_FAILURE',
-            title: 'Baseline Retry Failed',
-            cause: `Baseline exited with code ${baseline.exitCode}.`,
-            command: baseline.command,
-            exitCode: baseline.exitCode,
-            logs: [baseline.stdout, baseline.stderr].filter(Boolean).join('\n'),
-            allowedActions: ['RETRY_STAGE', 'DISMISS_ALERT']
-          });
-          r.activeBlocker = blocker;
-          r.alerts = [...(r.alerts || []), blocker];
+          r.activeBlocker = null;
+          r.status = 'READY';
+          r.stage = 'INTAKE';
+          pushEvent(r, { stage: 'INTAKE', status: 'WARNING', message: `Baseline retry did not pass; continuing without an intake gate: ${baseline.command}` });
         }
       });
     }
