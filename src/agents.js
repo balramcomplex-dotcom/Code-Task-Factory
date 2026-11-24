@@ -513,6 +513,7 @@ async function runBuildPipeline(repo, tasks, specifications, llmConfig = {}, pro
 
   for (let i = 0; i < tasks.length; i++) {
     const task = tasks[i];
+    const taskFeedback = task.repairFeedback || repairFeedback || '';
     const spec = specifications.find(s => s.output?.taskId === task.id)?.output || {
       taskId: task.id,
       title: task.title,
@@ -525,7 +526,7 @@ async function runBuildPipeline(repo, tasks, specifications, llmConfig = {}, pro
     let run = await runAgent(
       coderAgent,
       prompt('solution-coder'),
-      { mode: 'implementation', repository: repo.sourceCommit, repositoryLanguage: repo.language, moduleSystem: conventions.moduleSystem, testRunner: conventions.testRunner, installedDependencies: conventions.installedDependencies, dependencyGraph: staticProfile.dependencyGraph, manifest: staticProfile.manifest, fileList, repairFeedback, specification: spec, existingFiles },
+      { mode: 'implementation', repository: repo.sourceCommit, repositoryLanguage: repo.language, moduleSystem: conventions.moduleSystem, testRunner: conventions.testRunner, installedDependencies: conventions.installedDependencies, dependencyGraph: staticProfile.dependencyGraph, manifest: staticProfile.manifest, fileList, repairFeedback: taskFeedback, specification: spec, existingFiles },
       () => ({ patches: [{ taskId: task.id, files: task.sourceFiles || [], status: 'GENERATED' }] }),
       llmConfig,
       progress,
@@ -566,11 +567,17 @@ async function runBuildPipeline(repo, tasks, specifications, llmConfig = {}, pro
     };
     const existingFiles = readSourceContext(repo, [task]);
     const label = `${task.displayId || task.id} (${i + 1}/${tasks.length})`;
+    // On a self-healing repair pass, include the repaired implementation's public contract so implementation & test assertions align
+    const patchForTask = codingPatches.find(p => p.taskId === task.id);
+    const implContract = (task.repairFeedback || repairFeedback) && patchForTask?.files?.length
+      ? `\nRepaired implementation in ${patchForTask.files[0].path}:\n${patchForTask.files[0].content.slice(0, 1400)}`
+      : '';
+    const taskFeedback = `${task.repairFeedback || repairFeedback || ''}${implContract}`.trim();
     const testerAgent = { ...get('test-designer'), name: `Test Designer · ${label}` };
     let run = await runAgent(
       testerAgent,
       prompt('test-designer'),
-      { mode: 'test-design', repository: repo.sourceCommit, repositoryLanguage: repo.language, moduleSystem: conventions.moduleSystem, testRunner: conventions.testRunner, installedDependencies: conventions.installedDependencies, dependencyGraph: staticProfile.dependencyGraph, testConventions: staticProfile.testConventions, manifest: staticProfile.manifest, fileList, repairFeedback, specification: spec, existingFiles, referenceSolutionHidden: true },
+      { mode: 'test-design', repository: repo.sourceCommit, repositoryLanguage: repo.language, moduleSystem: conventions.moduleSystem, testRunner: conventions.testRunner, installedDependencies: conventions.installedDependencies, dependencyGraph: staticProfile.dependencyGraph, testConventions: staticProfile.testConventions, manifest: staticProfile.manifest, fileList, repairFeedback: taskFeedback, specification: spec, existingFiles, referenceSolutionHidden: !taskFeedback },
       () => ({ suites: [{ taskId: task.id, checks: task.checks || [], status: 'GENERATED' }] }),
       llmConfig,
       progress,

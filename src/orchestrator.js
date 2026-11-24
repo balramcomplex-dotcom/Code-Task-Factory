@@ -1258,7 +1258,7 @@ async function runValidateStage(runId) {
         .filter(f => !passingTestSet.has(f))
     )];
     const oracle = await runHarborOracle(initial.repository, runId, {
-      ignoreTestFiles: passingTestSet.size > 0 ? failingOnlyTests : []
+      ignoreTestFiles: failingOnlyTests
     });
 
     const validatedTasks = [];
@@ -1280,10 +1280,26 @@ async function runValidateStage(runId) {
         );
       }
 
+      let taskRepairFeedback = null;
+      if (!passed && firstFailed) {
+        const rawOut = [firstFailed.stdout, firstFailed.stderr].filter(Boolean).join('\n');
+        const traceTail = rawOut.slice(-1400);
+        const repoRoot = initial.repository?.path ? path.resolve(initial.repository.path) : null;
+        let testSnippet = '';
+        if (repoRoot && (task.testFiles || [])[0]) {
+          const tf = path.resolve(repoRoot, task.testFiles[0]);
+          if (fs.existsSync(tf)) {
+            try { testSnippet = `\nCurrent failing test file (${task.testFiles[0]}):\n${fs.readFileSync(tf, 'utf8').slice(0, 1400)}`; } catch { /* ignore */ }
+          }
+        }
+        taskRepairFeedback = `Gate "${firstFailed.checkName}" failed (exit ${firstFailed.exitCode ?? 1}):\n${traceTail}${testSnippet}`;
+      }
+
       validatedTasks.push({
         ...task,
         status,
         failureReason: passed ? null : `${firstFailed?.checkName || 'Validation gate'} failed (exit ${firstFailed?.exitCode ?? 1})`,
+        repairFeedback: passed ? null : taskRepairFeedback,
         validation: {
           ...gatesMap,
           status: complete.status,
