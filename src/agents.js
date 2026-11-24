@@ -94,12 +94,18 @@ function extractFilesFromMalformedJson(text) {
     const closeMatch = chunk.match(/"\s*\}\s*(?:,\s*\{|\s*\])[^]*$/);
     if (!closeMatch) continue;
     const rawContent = chunk.slice(0, closeMatch.index);
-    const decoded = rawContent
-      .replace(/\\n/g, '\n')
-      .replace(/\\r/g, '\r')
-      .replace(/\\t/g, '\t')
-      .replace(/\\"/g, '"')
-      .replace(/\\\\/g, '\\');
+    const decoded = rawContent.replace(/\\([nrt"\\/bf]|u[0-9a-fA-F]{4})/g, (_, esc) => {
+      if (esc === 'n') return '\n';
+      if (esc === 'r') return '\r';
+      if (esc === 't') return '\t';
+      if (esc === 'b') return '\b';
+      if (esc === 'f') return '\f';
+      if (esc === '"') return '"';
+      if (esc === '\\') return '\\';
+      if (esc === '/') return '/';
+      if (esc.startsWith('u')) return String.fromCharCode(parseInt(esc.slice(1), 16));
+      return `\\${esc}`;
+    });
     if (decoded.trim().length > 0) {
       files.push({ path: filePath, content: decoded });
     }

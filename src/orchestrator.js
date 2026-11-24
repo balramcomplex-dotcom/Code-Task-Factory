@@ -537,6 +537,16 @@ function materializeAgentOutput(run, output, { protectPaths = new Set(), onPolic
         onPolicyFix(path.relative(root, target), fixed.appliedFixes);
       }
     }
+    if (target.endsWith('.py')) {
+      // Policy Fixer: in Python, a backslash followed by spaces and code on the same line (e.g. `False\    next_line`) is always a SyntaxError (missing `n` in `\n`)
+      const fixedPy = content.replace(/\\([ \t]{2,})(?=\S)/g, '\n$1');
+      if (fixedPy !== content) {
+        content = fixedPy;
+        if (typeof onPolicyFix === 'function') {
+          onPolicyFix(path.relative(root, target), ['repaired Python line-continuation typo (\\ + spaces -> newline)']);
+        }
+      }
+    }
     fs.writeFileSync(target, content, 'utf8');
     written.push(path.relative(root, target));
   }
