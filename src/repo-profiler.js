@@ -110,7 +110,8 @@ function parseJsManifest(repoRoot) {
   else if (allDeps.has('mocha') || testScript.includes('mocha')) testRunner = 'mocha';
 
   const packageManager = hasPnpm ? 'pnpm' : hasYarn ? 'yarn' : 'npm';
-  const sourceDir = workspacePackages.length ? `${workspacePackages[0].dir}/src` : (fs.existsSync(path.join(repoRoot, 'src')) ? 'src' : '.');
+  const primaryWs = workspacePackages.find(w => w.dir === 'packages/zod' || w.name === pkg.name) || workspacePackages.find(w => !/bench|docs|playground/i.test(w.dir)) || workspacePackages[0];
+  const sourceDir = primaryWs ? `${primaryWs.dir}/src` : (fs.existsSync(path.join(repoRoot, 'src')) ? 'src' : '.');
 
   return {
     ecosystem: hasTs ? 'typescript' : 'javascript',

@@ -19,7 +19,8 @@ async function bootstrapNodeDependencies(repoPath, onLog = () => {}) {
   onLog(`Installing repository dependencies via ${mgr}...`);
   console.log(`[DEPS_INSTALL] Bootstrapping ${mgr} dependencies in ${repoPath}`);
   if (isPnpm) {
-    await exec('sh', ['-c', '(pnpm install --no-frozen-lockfile || corepack pnpm install --no-frozen-lockfile || npx -y pnpm install --no-frozen-lockfile) && (pnpm run build || corepack pnpm run build || true)'], { cwd: repoPath, timeout: 300000, maxBuffer: 8 * 1024 * 1024 });
+    const env = { ...process.env, npm_config_package_manager_strict: 'false', COREPACK_ENABLE_STRICT: '0' };
+    await exec('sh', ['-c', '(pnpm install --no-frozen-lockfile --config.package-manager-strict=false || npx -y pnpm@9 install --no-frozen-lockfile --config.package-manager-strict=false) && (pnpm --config.package-manager-strict=false run build || npx -y pnpm@9 --config.package-manager-strict=false run build || true)'], { cwd: repoPath, env, timeout: 300000, maxBuffer: 8 * 1024 * 1024 });
   } else if (isYarn) {
     await exec('sh', ['-c', 'yarn install || corepack yarn install'], { cwd: repoPath, timeout: 300000, maxBuffer: 8 * 1024 * 1024 });
   } else {
@@ -75,7 +76,8 @@ async function compileOrBuildRepository(repository, onLog = () => {}) {
         const buildCmd = isPnpm ? 'pnpm run build' : isYarn ? 'yarn build' : 'npm run build';
         onLog(`Compiling & building repository artifacts (${buildCmd})...`);
         console.log(`[COMPILE_BUILD] Running ${buildCmd} in ${repoPath}`);
-        await exec('sh', ['-c', isPnpm ? 'pnpm run build || corepack pnpm run build' : buildCmd], { cwd: repoPath, timeout: 240000, maxBuffer: 8 * 1024 * 1024 });
+        const env = { ...process.env, npm_config_package_manager_strict: 'false', COREPACK_ENABLE_STRICT: '0' };
+        await exec('sh', ['-c', isPnpm ? 'pnpm --config.package-manager-strict=false run build || npx -y pnpm@9 --config.package-manager-strict=false run build' : buildCmd], { cwd: repoPath, env, timeout: 240000, maxBuffer: 8 * 1024 * 1024 });
         const durationMs = Date.now() - started;
         onLog(`Compiled & built repository artifacts in ${(durationMs / 1000).toFixed(1)}s`);
         return { status: 'PASS', command: buildCmd, durationMs };

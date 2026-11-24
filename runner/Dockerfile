@@ -1,9 +1,10 @@
 FROM node:22-alpine
-RUN corepack enable && addgroup -S forge && adduser -S forge -G forge
+RUN npm install -g pnpm@9 && addgroup -S forge && adduser -S forge -G forge
+ENV npm_config_package_manager_strict=false COREPACK_ENABLE_STRICT=0
 WORKDIR /workspace
 COPY . /workspace
 RUN if [ -f pnpm-lock.yaml ] || [ -f pnpm-workspace.yaml ]; then \
-      pnpm install --no-frozen-lockfile && (pnpm run build || true); \
+      pnpm install --no-frozen-lockfile --config.package-manager-strict=false && (pnpm --config.package-manager-strict=false run build || true); \
     elif [ -f yarn.lock ]; then \
       yarn install; \
     elif [ ! -d node_modules ] && [ -f package.json ]; then \
@@ -12,4 +13,4 @@ RUN if [ -f pnpm-lock.yaml ] || [ -f pnpm-workspace.yaml ]; then \
 RUN chown -R forge:forge /workspace
 USER forge
 ENV NODE_ENV=test
-CMD ["sh", "-c", "if [ -f pnpm-lock.yaml ] || [ -f pnpm-workspace.yaml ]; then pnpm test; else npm test; fi"]
+CMD ["sh", "-c", "if [ -f pnpm-lock.yaml ] || [ -f pnpm-workspace.yaml ]; then pnpm --config.package-manager-strict=false test; else npm test; fi"]

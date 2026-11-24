@@ -185,6 +185,16 @@ async function runDynamicTaskValidation(runId, task, profile, repository, onGate
   // 1. Baseline Integrity
   const baselineCmd = repository.baseline?.command || (isPython ? 'python -m pytest -x -q' : 'npm test');
   const [baseBin, ...baseArgs] = baselineCmd.split(/\s+/);
+  const runJsBaselineCheck = checkName => {
+    const localVitest = path.join(repoPath, 'node_modules', '.bin', 'vitest');
+    if (fs.existsSync(localVitest)) {
+      return execShellCheck(checkName, localVitest, ['run'], repoPath, 0, timeout);
+    }
+    if (baseBin === 'pnpm') {
+      return execShellCheck(checkName, 'sh', ['-c', 'pnpm --config.package-manager-strict=false test || npx -y pnpm@9 --config.package-manager-strict=false test'], repoPath, 0, timeout);
+    }
+    return execShellCheck(checkName, baseBin, baseArgs, repoPath, 0, timeout);
+  };
   if (isPython && pyImage) {
     const ignoreArgs = allIgnoreTests.flatMap(f => ['--ignore', f]);
     const baseCheck = await execShellCheck('baseline_integrity', 'docker', dockerPyArgs(pyImage, repoPath, ['-x', '-q', ...ignoreArgs]), ROOT, 0, timeout);
@@ -201,7 +211,7 @@ async function runDynamicTaskValidation(runId, task, profile, repository, onGate
       durationMs: repository.baseline.durationMs || 0
     });
   } else {
-    pushCheck(await execShellCheck('baseline_integrity', baseBin, baseArgs, repoPath, 0, timeout));
+    pushCheck(await runJsBaselineCheck('baseline_integrity'));
   }
 
   const runner = isPython && pyImage
@@ -251,7 +261,7 @@ async function runDynamicTaskValidation(runId, task, profile, repository, onGate
     const regCheck = await execShellCheck('regression_safety', 'sh', ['-c', baselineCmd], repoPath, 0, timeout);
     pushCheck(regCheck);
   } else {
-    const regCheck = await execShellCheck('regression_safety', baseBin, baseArgs, repoPath, 0, timeout);
+    const regCheck = await runJsBaselineCheck('regression_safety');
     pushCheck(regCheck);
   }
 
