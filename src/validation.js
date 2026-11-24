@@ -127,7 +127,7 @@ function dockerPyArgs(image, repoPath, pytestArgs) {
   return ['run', '--rm', '--network', 'none', '--cpus', '1', '--memory', '512m', '--pids-limit', '64', '-v', `${repoPath}:/workspace`, '-w', '/workspace', image, 'python', '-m', 'pytest', ...pytestArgs];
 }
 
-async function runDynamicTaskValidation(runId, task, profile, repository, onGateComplete = () => {}) {
+async function runDynamicTaskValidation(runId, task, profile, repository, onGateComplete = () => {}, allGeneratedTests = []) {
   const timeout = profile?.timeout_seconds || 120;
   const repoPath = path.resolve(repository.path);
   const isPython = repository.language === 'python';
@@ -141,6 +141,8 @@ async function runDynamicTaskValidation(runId, task, profile, repository, onGate
   const testFiles = [...new Set((task.testFiles || []).map(f => path.resolve(repoPath, f)).filter(f => fs.existsSync(f)))];
   const implFiles = [...new Set((task.implementationFiles || []).map(f => path.resolve(repoPath, f)).filter(f => fs.existsSync(f)))];
   const relTestFiles = testFiles.map(f => path.relative(repoPath, f));
+  // Ignore ALL generated task tests across the entire run during baseline & regression checks so sibling tasks never cross-contaminate
+  const allIgnoreTests = [...new Set([...relTestFiles, ...(allGeneratedTests || [])].filter(f => fs.existsSync(path.resolve(repoPath, f))))];
 
   let pyImage = null;
   if (isPython) {
@@ -156,7 +158,7 @@ async function runDynamicTaskValidation(runId, task, profile, repository, onGate
   const baselineCmd = repository.baseline?.command || (isPython ? 'python -m pytest -x -q' : 'npm test');
   const [baseBin, ...baseArgs] = baselineCmd.split(/\s+/);
   if (isPython && pyImage) {
-    const ignoreArgs = relTestFiles.flatMap(f => ['--ignore', f]);
+    const ignoreArgs = allIgnoreTests.flatMap(f => ['--ignore', f]);
     const baseCheck = await execShellCheck('baseline_integrity', 'docker', dockerPyArgs(pyImage, repoPath, ['-x', '-q', ...ignoreArgs]), ROOT, 0, timeout);
     pushCheck(baseCheck);
   } else if (repository.baseline && repository.baseline.status === 'PASS') {
@@ -207,7 +209,7 @@ async function runDynamicTaskValidation(runId, task, profile, repository, onGate
 
   // 4. Regression Safety (existing baseline test suite must still PASS with implementation in place)
   if (isPython && pyImage) {
-    const ignoreArgs = relTestFiles.flatMap(f => ['--ignore', f]);
+    const ignoreArgs = allIgnoreTests.flatMap(f => ['--ignore', f]);
     const regCheck = await execShellCheck('regression_safety', 'docker', dockerPyArgs(pyImage, repoPath, ['-x', '-q', ...ignoreArgs]), ROOT, 0, timeout);
     pushCheck(regCheck);
   } else {

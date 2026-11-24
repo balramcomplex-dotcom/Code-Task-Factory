@@ -23,6 +23,7 @@ const { intakeRepository } = require('./repository-intake');
 const { runBaseline } = require('./baseline');
 const { buildTaskArtifacts, buildPackage } = require('./artifacts');
 const { runHarborOracle } = require('./oracle');
+const { verifyAndHealGeneratedSource } = require('./syntax-gate');
 const { runTaskValidation, runDynamicTaskValidation, appendOracleResult } = require('./validation');
 const { query } = require('./db');
 
@@ -547,6 +548,19 @@ function materializeAgentOutput(run, output, { protectPaths = new Set(), onPolic
         }
       }
     }
+    // Compiler/AST hard gate: NEVER write a syntactically invalid .py/.js file into the shared workspace
+    // (otherwise pytest/node collection fails for ALL other tasks in the run).
+    const syntaxCheck = verifyAndHealGeneratedSource(path.relative(root, target), content);
+    if (syntaxCheck.fixes.length && typeof onPolicyFix === 'function') {
+      onPolicyFix(path.relative(root, target), syntaxCheck.fixes);
+    }
+    if (!syntaxCheck.ok) {
+      if (typeof onPolicyFix === 'function') {
+        onPolicyFix(path.relative(root, target), [`blocked invalid file from workspace (${syntaxCheck.error}) so sibling tasks stay unpoisoned`]);
+      }
+      continue;
+    }
+    content = syntaxCheck.content;
     fs.writeFileSync(target, content, 'utf8');
     written.push(path.relative(root, target));
   }
@@ -1189,6 +1203,7 @@ async function runValidateStage(runId) {
   });
 
   try {
+    const allGeneratedTests = [...new Set(tasks.flatMap(t => t.testFiles || []))];
     const validationResults = [];
     for (const task of tasks) {
       if (isCancelled(runId)) return getRun(runId);
@@ -1209,7 +1224,7 @@ async function runValidateStage(runId) {
       };
       const validation = tpl && isFixtureRepo(initial.repository)
         ? await runTaskValidation(runId, tpl, validationProfile, initial.repository)
-        : await runDynamicTaskValidation(runId, task, validationProfile, initial.repository, onGateComplete);
+        : await runDynamicTaskValidation(runId, task, validationProfile, initial.repository, onGateComplete, allGeneratedTests);
 
       validationResults.push({ task, validation });
       updateRun(runId, run => {
