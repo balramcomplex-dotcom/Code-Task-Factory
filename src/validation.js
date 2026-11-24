@@ -78,6 +78,12 @@ function mutateSourceContent(source, filePath = '') {
     if (/==/.test(source)) return source.replace(/==/, '!=');
     return `${source}\n# FORGE_MUTANT_INJECTION\nraise RuntimeError('FORGE intentional mutant failure')\n`;
   }
+  if (/\.(cpp|cc|cxx|h|hpp)$/i.test(filePath)) {
+    if (/return\s+true\s*;/.test(source)) return source.replace(/return\s+true\s*;/, 'return false;');
+    if (/return\s+false\s*;/.test(source)) return source.replace(/return\s+false\s*;/, 'return true;');
+    if (/==/.test(source)) return source.replace(/==/, '!=');
+    return `${source}\n#error "FORGE intentional mutant failure"\n`;
+  }
   if (/return\s+true\b/.test(source)) return source.replace(/return\s+true\b/, 'return false');
   if (/return\s+false\b/.test(source)) return source.replace(/return\s+false\b/, 'return true');
   if (/===/.test(source)) return source.replace(/===/, '!==');
@@ -86,13 +92,22 @@ function mutateSourceContent(source, filePath = '') {
   return `${source}\n// FORGE_MUTANT_INJECTION\nthrow new Error('FORGE intentional mutant failure');\n`;
 }
 
-function detectTestRunnerCommand(repoPath, testFiles, language = 'javascript') {
+function detectTestRunnerCommand(repoPath, testFiles, language = 'javascript', implFiles = []) {
   const relTests = testFiles.map(f => (path.isAbsolute(f) ? path.relative(repoPath, f) : f));
+  const relImpls = (implFiles || []).map(f => (path.isAbsolute(f) ? path.relative(repoPath, f) : f)).filter(f => /\.(cpp|cc|cxx)$/i.test(f));
   if (language === 'python') {
     return { bin: 'python3', args: ['-m', 'pytest', '-x', '-q', ...relTests] };
   }
   if (language === 'cpp') {
-    return { bin: 'ctest', args: ['--test-dir', '.forge-build', '--output-on-failure'] };
+    // Compile & execute the generated C++ feature test + implementation against the repo's headers and library sources
+    const libSources = fs.existsSync(path.join(repoPath, 'src', 'lib_json'))
+      ? fs.readdirSync(path.join(repoPath, 'src', 'lib_json')).filter(f => f.endsWith('.cpp')).map(f => path.join('src', 'lib_json', f))
+      : [];
+    const cppTests = relTests.filter(f => /\.(cpp|cc|cxx)$/i.test(f));
+    const sources = [...new Set([...cppTests, ...relImpls, ...libSources])];
+    const outBin = path.join('.forge-build', 'forge_feature_test');
+    const cmd = `mkdir -p .forge-build && c++ -std=c++17 -Iinclude -Isrc -I. ${sources.join(' ')} -o ${outBin} && ./${outBin}`;
+    return { bin: 'sh', args: ['-c', cmd] };
   }
   const pkgPath = path.join(repoPath, 'package.json');
   if (fs.existsSync(pkgPath)) {
@@ -100,15 +115,15 @@ function detectTestRunnerCommand(repoPath, testFiles, language = 'javascript') {
       const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
       const deps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
       const testScript = String(pkg.scripts?.test || '');
+      if (deps.vitest || testScript.includes('vitest') || fs.existsSync(path.join(repoPath, 'pnpm-workspace.yaml'))) {
+        const localVitest = path.join(repoPath, 'node_modules', '.bin', 'vitest');
+        if (fs.existsSync(localVitest)) return { bin: localVitest, args: ['run', ...relTests] };
+        return { bin: 'sh', args: ['-c', `(pnpm vitest run ${relTests.join(' ')} || npx vitest run ${relTests.join(' ')})`] };
+      }
       if (deps.jest || testScript.includes('jest')) {
         const localJest = path.join(repoPath, 'node_modules', '.bin', 'jest');
         if (fs.existsSync(localJest)) return { bin: localJest, args: ['--runInBand', ...relTests] };
         return { bin: 'npx', args: ['--no-install', 'jest', '--runInBand', ...relTests] };
-      }
-      if (deps.vitest || testScript.includes('vitest')) {
-        const localVitest = path.join(repoPath, 'node_modules', '.bin', 'vitest');
-        if (fs.existsSync(localVitest)) return { bin: localVitest, args: ['run', ...relTests] };
-        return { bin: 'pnpm', args: ['vitest', 'run', ...relTests] };
       }
     } catch { /* fall through */ }
   }
@@ -191,7 +206,7 @@ async function runDynamicTaskValidation(runId, task, profile, repository, onGate
 
   const runner = isPython && pyImage
     ? { bin: 'docker', args: dockerPyArgs(pyImage, repoPath, ['-x', '-q', ...relTestFiles]), cwd: ROOT }
-    : { ...detectTestRunnerCommand(repoPath, testFiles, repository.language), cwd: repoPath };
+    : { ...detectTestRunnerCommand(repoPath, testFiles, repository.language, implFiles), cwd: repoPath };
 
   // 2. Feature Discrimination (test suite must exist and FAIL against unmodified baseline)
   if (!testFiles.length) {
@@ -203,7 +218,14 @@ async function runDynamicTaskValidation(runId, task, profile, repository, onGate
     const backups = implFiles.map(file => ({ file, content: fs.readFileSync(file, 'utf8') }));
     try {
       for (const { file } of backups) {
-        fs.writeFileSync(file, /\.py$/i.test(file) ? '# stashed baseline\n' : 'module.exports = {};\n', 'utf8');
+        const emptyStub = /\.py$/i.test(file)
+          ? '# stashed baseline\n'
+          : /\.(cpp|cc|cxx|h|hpp)$/i.test(file)
+            ? '// stashed baseline\n'
+            : /\.(ts|tsx|mjs)$/i.test(file)
+              ? 'export {};\n'
+              : 'module.exports = {};\n';
+        fs.writeFileSync(file, emptyStub, 'utf8');
       }
       const disc = await execShellCheck('feature_discrimination', runner.bin, runner.args, runner.cwd, 'NON_ZERO', timeout);
       pushCheck(disc);
@@ -224,6 +246,9 @@ async function runDynamicTaskValidation(runId, task, profile, repository, onGate
   if (isPython && pyImage) {
     const ignoreArgs = allIgnoreTests.flatMap(f => ['--ignore', f]);
     const regCheck = await execShellCheck('regression_safety', 'docker', dockerPyArgs(pyImage, repoPath, ['-x', '-q', ...ignoreArgs]), ROOT, 0, timeout);
+    pushCheck(regCheck);
+  } else if (repository.language === 'cpp') {
+    const regCheck = await execShellCheck('regression_safety', 'sh', ['-c', baselineCmd], repoPath, 0, timeout);
     pushCheck(regCheck);
   } else {
     const regCheck = await execShellCheck('regression_safety', baseBin, baseArgs, repoPath, 0, timeout);
