@@ -112,21 +112,55 @@ function detectTestRunnerCommand(repoPath, testFiles, language = 'javascript') {
   return { bin: process.execPath, args: ['--test', ...testFiles] };
 }
 
+const builtPythonImages = new Set();
+
+async function ensurePythonValidationImage(runId, repoPath) {
+  const image = `forge-py-val:${runId}`;
+  if (builtPythonImages.has(image)) return image;
+  const dockerfile = path.join(ROOT, 'runner', 'Dockerfile.python');
+  await exec('docker', ['build', '--tag', image, '--file', dockerfile, repoPath], { cwd: ROOT, timeout: 300000, maxBuffer: 8 * 1024 * 1024 });
+  builtPythonImages.add(image);
+  return image;
+}
+
+function dockerPyArgs(image, repoPath, pytestArgs) {
+  return ['run', '--rm', '--network', 'none', '--cpus', '1', '--memory', '512m', '--pids-limit', '64', '-v', `${repoPath}:/workspace`, '-w', '/workspace', image, 'python', '-m', 'pytest', ...pytestArgs];
+}
+
 async function runDynamicTaskValidation(runId, task, profile, repository) {
   const timeout = profile?.timeout_seconds || 120;
   const repoPath = path.resolve(repository.path);
+  const isPython = repository.language === 'python';
   const results = [];
 
-  // 1. Baseline Integrity (use verified clean intake baseline when available)
-  const baselineCmd = repository.baseline?.command || 'npm test';
+  const testFiles = [...new Set((task.testFiles || []).map(f => path.resolve(repoPath, f)).filter(f => fs.existsSync(f)))];
+  const implFiles = [...new Set((task.implementationFiles || []).map(f => path.resolve(repoPath, f)).filter(f => fs.existsSync(f)))];
+  const relTestFiles = testFiles.map(f => path.relative(repoPath, f));
+
+  let pyImage = null;
+  if (isPython) {
+    try {
+      pyImage = await ensurePythonValidationImage(runId, repoPath);
+    } catch (err) {
+      const fail = { checkName: 'baseline_integrity', command: 'docker build runner/Dockerfile.python', expectedExitCode: 0, exitCode: 1, status: 'FAIL', stdout: err.stdout || '', stderr: err.stderr || err.message, durationMs: 0 };
+      return persistValidation(runId, task, profile, [fail]);
+    }
+  }
+
+  // 1. Baseline Integrity
+  const baselineCmd = repository.baseline?.command || (isPython ? 'python -m pytest -x -q' : 'npm test');
   const [baseBin, ...baseArgs] = baselineCmd.split(/\s+/);
-  if (repository.baseline && repository.baseline.status) {
+  if (isPython && pyImage) {
+    const ignoreArgs = relTestFiles.flatMap(f => ['--ignore', f]);
+    const baseCheck = await execShellCheck('baseline_integrity', 'docker', dockerPyArgs(pyImage, repoPath, ['-x', '-q', ...ignoreArgs]), ROOT, 0, timeout);
+    results.push(baseCheck);
+  } else if (repository.baseline && repository.baseline.status === 'PASS') {
     results.push({
       checkName: 'baseline_integrity',
       command: baselineCmd,
       expectedExitCode: 0,
-      exitCode: repository.baseline.exitCode ?? (repository.baseline.status === 'PASS' ? 0 : 1),
-      status: repository.baseline.status === 'PASS' ? 'PASS' : 'FAIL',
+      exitCode: repository.baseline.exitCode ?? 0,
+      status: 'PASS',
       stdout: repository.baseline.stdout || 'Verified during Station 01 Intake.',
       stderr: repository.baseline.stderr || '',
       durationMs: repository.baseline.durationMs || 0
@@ -135,11 +169,11 @@ async function runDynamicTaskValidation(runId, task, profile, repository) {
     results.push(await execShellCheck('baseline_integrity', baseBin, baseArgs, repoPath, 0, timeout));
   }
 
-  const testFiles = [...new Set((task.testFiles || []).map(f => path.resolve(repoPath, f)).filter(f => fs.existsSync(f)))];
-  const implFiles = [...new Set((task.implementationFiles || []).map(f => path.resolve(repoPath, f)).filter(f => fs.existsSync(f)))];
-  const runner = detectTestRunnerCommand(repoPath, testFiles, repository.language);
+  const runner = isPython && pyImage
+    ? { bin: 'docker', args: dockerPyArgs(pyImage, repoPath, ['-x', '-q', ...relTestFiles]), cwd: ROOT }
+    : { ...detectTestRunnerCommand(repoPath, testFiles, repository.language), cwd: repoPath };
 
-  // 2. Feature Discrimination (test suite must exist and fail against unmodified baseline)
+  // 2. Feature Discrimination (test suite must exist and FAIL against unmodified baseline)
   if (!testFiles.length) {
     results.push({ checkName: 'feature_discrimination', command: 'check materialized test files', expectedExitCode: 0, exitCode: 1, status: 'FAIL', stdout: '', stderr: 'No independent test files were materialized by the Test Designer.', durationMs: 0 });
   } else if (!implFiles.length) {
@@ -148,8 +182,10 @@ async function runDynamicTaskValidation(runId, task, profile, repository) {
     // Temporarily stash implementation files to verify tests fail on baseline, then restore
     const backups = implFiles.map(file => ({ file, content: fs.readFileSync(file, 'utf8') }));
     try {
-      for (const { file } of backups) fs.writeFileSync(file, 'module.exports = {};\n', 'utf8');
-      const disc = await execShellCheck('feature_discrimination', runner.bin, runner.args, repoPath, 'NON_ZERO', timeout);
+      for (const { file } of backups) {
+        fs.writeFileSync(file, /\.py$/i.test(file) ? '# stashed baseline\n' : 'module.exports = {};\n', 'utf8');
+      }
+      const disc = await execShellCheck('feature_discrimination', runner.bin, runner.args, runner.cwd, 'NON_ZERO', timeout);
       results.push(disc);
     } finally {
       for (const { file, content } of backups) fs.writeFileSync(file, content, 'utf8');
@@ -160,13 +196,19 @@ async function runDynamicTaskValidation(runId, task, profile, repository) {
   if (!testFiles.length || !implFiles.length) {
     results.push({ checkName: 'reference_solvability', command: `${runner.bin} ${runner.args.join(' ')}`, expectedExitCode: 0, exitCode: 1, status: 'FAIL', stdout: '', stderr: 'Cannot verify reference solvability without materialized implementation and test files.', durationMs: 0 });
   } else {
-    const refCheck = await execShellCheck('reference_solvability', runner.bin, runner.args, repoPath, 0, timeout);
+    const refCheck = await execShellCheck('reference_solvability', runner.bin, runner.args, runner.cwd, 0, timeout);
     results.push(refCheck);
   }
 
   // 4. Regression Safety (existing baseline test suite must still PASS with implementation in place)
-  const regCheck = await execShellCheck('regression_safety', baseBin, baseArgs, repoPath, 0, timeout);
-  results.push(regCheck);
+  if (isPython && pyImage) {
+    const ignoreArgs = relTestFiles.flatMap(f => ['--ignore', f]);
+    const regCheck = await execShellCheck('regression_safety', 'docker', dockerPyArgs(pyImage, repoPath, ['-x', '-q', ...ignoreArgs]), ROOT, 0, timeout);
+    results.push(regCheck);
+  } else {
+    const regCheck = await execShellCheck('regression_safety', baseBin, baseArgs, repoPath, 0, timeout);
+    results.push(regCheck);
+  }
 
   // 5. Mutation Sensitivity (tests must FAIL against an intentionally mutated implementation)
   if (!testFiles.length || !implFiles.length) {
@@ -175,7 +217,7 @@ async function runDynamicTaskValidation(runId, task, profile, repository) {
     const backups = implFiles.map(file => ({ file, content: fs.readFileSync(file, 'utf8') }));
     try {
       for (const { file, content } of backups) fs.writeFileSync(file, mutateSourceContent(content, file), 'utf8');
-      const mutCheck = await execShellCheck('mutation_sensitivity', runner.bin, runner.args, repoPath, 'NON_ZERO', timeout);
+      const mutCheck = await execShellCheck('mutation_sensitivity', runner.bin, runner.args, runner.cwd, 'NON_ZERO', timeout);
       results.push(mutCheck);
     } finally {
       for (const { file, content } of backups) fs.writeFileSync(file, content, 'utf8');

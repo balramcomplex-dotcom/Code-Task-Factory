@@ -421,7 +421,14 @@ function detectRepoTestRunner(repoPath) {
   return 'node:test';
 }
 
-function materializeAgentOutput(run, output, { protectPaths = new Set(), onPolicyFix = null, isTestBatch = false } = {}) {
+function pythonModuleName(relPath) {
+  return String(relPath || '')
+    .replace(/^src\//, '')
+    .replace(/\.py$/, '')
+    .replace(/\//g, '.');
+}
+
+function materializeAgentOutput(run, output, { protectPaths = new Set(), onPolicyFix = null, isTestBatch = false, redirectMap = new Map() } = {}) {
   const root = path.resolve(run.repository.path);
   const cjs = isCommonJsRepo(root);
   const testRunner = detectRepoTestRunner(root);
@@ -429,30 +436,80 @@ function materializeAgentOutput(run, output, { protectPaths = new Set(), onPolic
   const written = [];
   for (const file of files) {
     let cleaned = file.path.startsWith(`${root}${path.sep}`) ? path.relative(root, file.path) : file.path.replace(/^\/+/, '');
-    if (protectPaths.has(cleaned)) {
+    const looksLikeTestPath = /(^|\/)(tests?\/|__tests__\/|test_[^/]+\.py$)|(\.test|\.spec)\.(js|cjs|mjs|ts|tsx|py)$/i.test(cleaned);
+    if (!isTestBatch && looksLikeTestPath) {
+      if (typeof onPolicyFix === 'function') {
+        onPolicyFix(cleaned, ['skipped test file emitted by solution-coder so test-designer owns test paths']);
+      }
+      continue;
+    }
+    if (isTestBatch && !looksLikeTestPath && protectPaths.has(cleaned)) {
+      if (typeof onPolicyFix === 'function') {
+        onPolicyFix(cleaned, ['skipped existing source file emitted by test-designer to protect baseline integrity']);
+      }
+      continue;
+    }
+    if (isTestBatch && protectPaths.has(cleaned)) {
       const dir = path.dirname(cleaned);
       const base = path.basename(cleaned);
-      cleaned = path.join(dir, `forge-feature-${base}`);
+      cleaned = cleaned.endsWith('.py')
+        ? path.join(dir, `test_forge_${base.replace(/^test_/, '')}`)
+        : path.join(dir, `forge-feature-${base}`);
     }
     let target = path.resolve(root, cleaned);
     if (!(target === root || target.startsWith(`${root}${path.sep}`))) {
       throw new Error(`Generated file escapes repository root: ${file.path}`);
     }
-    // Guard against LLM truncating large existing repository files (e.g. overwriting a 35KB file with a 2.5KB preview)
-    if (!isTestBatch && fs.existsSync(target) && fs.statSync(target).isFile()) {
-      const existingSize = fs.statSync(target).size;
-      if (existingSize > 2000 && Buffer.byteLength(file.content, 'utf8') < existingSize * 0.6) {
+    // Guard against Python pytest import file mismatch when a generated test file collides with an existing test file or package directory (e.g. tests/test_types.py vs tests/test_types/)
+    if (isTestBatch && cleaned.endsWith('.py')) {
+      const stemDir = target.replace(/\.py$/, '');
+      const collidesWithPkgDir = fs.existsSync(stemDir) && fs.statSync(stemDir).isDirectory();
+      const collidesWithExisting = fs.existsSync(target) && protectPaths.has(cleaned);
+      if (collidesWithPkgDir || collidesWithExisting) {
         const dir = path.dirname(cleaned);
         const base = path.basename(cleaned);
-        cleaned = path.join(dir, `forge_feature_${base}`);
-        target = path.resolve(root, cleaned);
+        const renamed = path.join(dir, base.startsWith('test_forge_') ? base : `test_forge_${base.replace(/^test_/, '')}`);
         if (typeof onPolicyFix === 'function') {
-          onPolicyFix(cleaned, [`prevented truncation of large existing file (${existingSize} bytes); redirected to additive module ${cleaned}`]);
+          onPolicyFix(renamed, [`renamed ${cleaned} to ${renamed} to avoid pytest import file mismatch with existing ${collidesWithPkgDir ? 'package directory' : 'test file'}`]);
         }
+        cleaned = renamed;
+        target = path.resolve(root, cleaned);
+      }
+    }
+    // Guard against LLM overwriting any existing repository source file (always redirect to a clean additive module so baseline/regression tests stay 100% intact)
+    if (!isTestBatch && (protectPaths.has(cleaned) || (fs.existsSync(target) && fs.statSync(target).isFile() && !path.basename(cleaned).startsWith('forge_feature_')))) {
+      const originalCleaned = cleaned;
+      const dir = path.dirname(cleaned);
+      const base = path.basename(cleaned);
+      cleaned = path.join(dir, `forge_feature_${base}`);
+      target = path.resolve(root, cleaned);
+      redirectMap.set(originalCleaned, cleaned);
+      if (typeof onPolicyFix === 'function') {
+        onPolicyFix(cleaned, [`protected existing repository file ${originalCleaned}; redirected to additive module ${cleaned}`]);
       }
     }
     fs.mkdirSync(path.dirname(target), { recursive: true });
     let content = file.content;
+    if (isTestBatch && target.endsWith('.py') && redirectMap.size > 0) {
+      const rewritten = [];
+      for (const [origPath, newPath] of redirectMap.entries()) {
+        if (!origPath.endsWith('.py') || !newPath.endsWith('.py')) continue;
+        const origMod = pythonModuleName(origPath);
+        const newMod = pythonModuleName(newPath);
+        if (!origMod || !newMod || origMod === newMod) continue;
+        const escaped = origMod.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const next = content
+          .replace(new RegExp(`\\bfrom\\s+${escaped}\\s+import\\b`, 'g'), `from ${newMod} import`)
+          .replace(new RegExp(`\\bimport\\s+${escaped}\\b`, 'g'), `import ${newMod}`);
+        if (next !== content) {
+          content = next;
+          rewritten.push(`rewrote Python import ${origMod} -> ${newMod}`);
+        }
+      }
+      if (rewritten.length && typeof onPolicyFix === 'function') {
+        onPolicyFix(path.relative(root, target), rewritten);
+      }
+    }
     const isTestFile = isTestBatch || /(\.test|\.spec)\.(js|cjs)$/i.test(target);
     if (/\.(js|cjs)$/.test(target)) {
       const fixed = applyPolicySyntaxFixes(content, { cjs, testRunner, isTestFile });
@@ -464,7 +521,7 @@ function materializeAgentOutput(run, output, { protectPaths = new Set(), onPolic
     fs.writeFileSync(target, content, 'utf8');
     written.push(path.relative(root, target));
   }
-  return written;
+  return [...new Set(written)];
 }
 
 function ensureArtifactChecksums(run) {
@@ -948,7 +1005,7 @@ async function runBuildStage(runId, configuredLlm = {}) {
     const root = path.resolve(initial.repository.path);
     for (const prevTest of [...new Set(tasks.flatMap(t => t.testFiles || []))]) {
       if (originalTests.has(prevTest)) continue;
-      if (!/(\.test|\.spec)\.(js|cjs|mjs|ts|py)$/i.test(prevTest)) continue;
+      if (!/((\.test|\.spec)\.(js|cjs|mjs|ts|py)|(^|\/)test_[^/]+\.py)$/i.test(prevTest)) continue;
       const target = path.resolve(root, prevTest);
       if (target.startsWith(`${root}${path.sep}`) && fs.existsSync(target)) {
         try { fs.unlinkSync(target); } catch { /* ignore */ }
@@ -964,8 +1021,10 @@ async function runBuildStage(runId, configuredLlm = {}) {
       });
     };
 
-    const writtenImpl = materializeAgentOutput(initial, result.coding?.output, { onPolicyFix });
-    const writtenTests = materializeAgentOutput(initial, result.testing?.output, { protectPaths: originalTests, onPolicyFix, isTestBatch: true });
+    const originalFiles = new Set(initial.repository.files || []);
+    const redirectMap = new Map();
+    const writtenImpl = materializeAgentOutput(initial, result.coding?.output, { protectPaths: originalFiles, onPolicyFix, redirectMap });
+    const writtenTests = materializeAgentOutput(initial, result.testing?.output, { protectPaths: originalFiles, onPolicyFix, isTestBatch: true, redirectMap });
     if (policyFixEvents.length) {
       updateRun(runId, run => {
         for (const ev of policyFixEvents) pushEvent(run, ev);
@@ -1356,6 +1415,35 @@ async function executeAutoPilotFrom(runId, startStation, llmOverride = {}) {
     const stationId = STATION_IDS[idx];
     latest = await runStageById(runId, stationId, llmOverride);
     if (!latest) break;
+    // Auto-Pilot bounded self-healing: if VALIDATE emits REPAIR_REQUIRED within repair budget, feed the exact error trace back into BUILD
+    if (
+      stationId === 'VALIDATE' &&
+      latest.status === 'BLOCKED' &&
+      latest.executionMode !== 'step_by_step' &&
+      latest.activeBlocker?.severity === 'REPAIR_REQUIRED'
+    ) {
+      const maxRepair = latest.maxRepairAttempts ?? 2;
+      const attempts = Math.max(0, ...(latest.tasks || []).map(t => t.retryAttempt || 0));
+      if (attempts < maxRepair) {
+        const blocker = latest.activeBlocker;
+        const traceSnippet = String(blocker.logs || '').slice(-900);
+        const feedback = `${blocker.title}: ${blocker.cause}\n${traceSnippet}`.trim();
+        updateRun(runId, r => {
+          r.activeBlocker = null;
+          r.repairFeedback = feedback;
+          r.status = 'RUNNING';
+          r.tasks = (r.tasks || []).map(t => t.status === 'ACCEPTED' ? t : { ...t, retryAttempt: (t.retryAttempt || 0) + 1, status: 'REPAIR_PENDING' });
+          pushEvent(r, {
+            stage: 'BUILD',
+            status: 'RUNNING',
+            message: `Auto-Pilot self-healing repair (${attempts + 1}/${maxRepair}): feeding validation error trace back to BUILD`
+          });
+        });
+        latest = getRun(runId);
+        idx = STATION_IDS.indexOf('BUILD') - 1;
+        continue;
+      }
+    }
     // Pause on human-in-the-loop approval or any blocker/failure
     if (latest.status === 'AWAITING_APPROVAL' || latest.status === 'BLOCKED' || latest.status === 'FAILED' || latest.status === 'CANCELLED') {
       break;

@@ -100,24 +100,31 @@ function contract(agent, prompt, input, output, executionMode = 'local-contract'
 async function runAgent(agent, prompt, input, outputFactory, llmConfig, progress = () => {}, signal) {
   signal ||= llmConfig?.signal;
   if (agent?.id === 'spec-writer' && input?.mode === 'task-specification' && prompt) {
-    prompt = { ...prompt, system_prompt: `${prompt.system_prompt} Return JSON with keys: taskId, title, requirements (non-empty array of concrete strings), acceptanceCriteria (non-empty array of testable strings), implementationNotes (string).` };
+    const langHint = input.repository?.language === 'python'
+      ? ' For Python repositories, set targetModule to a NEW file inside the package (e.g. "src/click/forge_<short_name>.py") and testFile to "tests/test_forge_<short_name>.py".'
+      : '';
+    prompt = { ...prompt, system_prompt: `${prompt.system_prompt} Return JSON with keys: taskId, title, targetModule (new source file path to create), testFile (new test file path to create), exportedSymbols (array of exact function/class names and signatures to implement and test), requirements (non-empty array of concrete strings), acceptanceCriteria (non-empty array of testable strings), implementationNotes (string).${langHint}` };
   }
   if (agent?.id === 'solution-coder' && input?.mode === 'implementation' && prompt) {
     const isJs = input.repositoryLanguage === 'javascript';
+    const isPy = input.repositoryLanguage === 'python';
     const modRule = isJs && input.moduleSystem === 'commonjs' ? ' CRITICAL: Repository uses CommonJS (require/module.exports). NEVER use ESM import/export syntax.' : '';
     const depsRule = isJs && Array.isArray(input.installedDependencies) ? ` Only import Node built-ins, files from fileList, or these installed packages: [${input.installedDependencies.join(', ')}].` : '';
-    const additiveRule = ' CRITICAL SAFETY RULE: NEVER overwrite or truncate existing large repository files (existingFiles are truncated previews). Instead, create a NEW self-contained feature module file in the repository source directory that cleanly extends/imports the existing codebase while keeping all existing files untouched.';
+    const pyRule = isPy ? ' CRITICAL FOR PYTHON: Implement the feature in the EXACT path given by specification.targetModule using ONLY Python stdlib and the repository package (e.g. import click). Include EVERY stdlib import you reference (e.g. textwrap, re, json, os, pathlib). Export every exact name and signature listed in specification.exportedSymbols as plain callable Python functions/classes returning values directly (do NOT wrap return-value functions in @click.command unless the spec explicitly defines a CLI command). Do NOT modify existing large files.' : '';
+    const additiveRule = ' CRITICAL SAFETY RULE: NEVER overwrite or truncate existing large repository files. Create the NEW self-contained feature module specified in specification.targetModule.';
     const repairRule = input.repairFeedback ? ` Previous validation failed with: ${input.repairFeedback}. Fix this exact issue.` : '';
-    prompt = { ...prompt, system_prompt: `${prompt.system_prompt} Return JSON with a files array. Every item must be {path,content}; content must be complete, syntactically valid source code.${additiveRule}${modRule}${depsRule}${repairRule}` };
+    prompt = { ...prompt, system_prompt: `${prompt.system_prompt} Return JSON with a files array. Every item must be {path,content}; content must be complete, syntactically valid source code.${additiveRule}${pyRule}${modRule}${depsRule}${repairRule}` };
   }
   if (agent?.id === 'test-designer' && input?.mode === 'test-design' && prompt) {
     const isJs = input.repositoryLanguage === 'javascript';
+    const isPy = input.repositoryLanguage === 'python';
     const modRule = isJs && input.moduleSystem === 'commonjs' ? ' CRITICAL: Repository uses CommonJS (require/module.exports). NEVER use ESM import/export syntax.' : '';
     const runnerRule = input.testRunner ? ` Use ${input.testRunner} syntax matching the repository test suite.` : '';
     const depsRule = isJs && Array.isArray(input.installedDependencies) ? ` Compute exact relative require() paths from your test file path to files in fileList. NEVER import third-party packages outside installedDependencies: [${input.installedDependencies.join(', ')}].` : '';
+    const pyRule = isPy ? ' CRITICAL FOR PYTHON: Write pytest tests in the EXACT path given by specification.testFile. Import ONLY the exact symbols listed in specification.exportedSymbols from specification.targetModule (e.g. if targetModule is "src/click/forge_x.py", import from "click.forge_x"). Call the functions directly matching their exact signatures and return types in specification.exportedSymbols (only use CliRunner if the spec explicitly defines a Click CLI command).' : '';
     const newTestRule = ' Create a NEW dedicated test file (do NOT overwrite existing test files) that tests the new feature requirements independently.';
     const repairRule = input.repairFeedback ? ` Previous validation failed with: ${input.repairFeedback}. Fix this exact issue.` : '';
-    prompt = { ...prompt, system_prompt: `${prompt.system_prompt} Return JSON with a files array. Every item must be {path,content}; content must be complete, syntactically valid test code.${newTestRule}${modRule}${runnerRule}${depsRule}${repairRule}` };
+    prompt = { ...prompt, system_prompt: `${prompt.system_prompt} Return JSON with a files array. Every item must be {path,content}; content must be complete, syntactically valid test code.${newTestRule}${pyRule}${modRule}${runnerRule}${depsRule}${repairRule}` };
   }
   if (signal?.aborted) throw new Error('Execution cancelled by operator');
   const selectedProvider = provider(llmConfig); const started = Date.now();
@@ -187,6 +194,21 @@ async function runSpecificationPipeline(repo, tasks, llmConfig = {}, progress = 
 const fs = require('node:fs');
 const path = require('node:path');
 
+function summarizeSourceFile(rawContent, filePath) {
+  if (rawContent.length <= 1800) return rawContent;
+  // For large existing files, extract only imports and top-level class/function signatures
+  // so LLMs never copy a mid-docstring truncated slice back into generated code.
+  const lines = rawContent.split(/\r?\n/);
+  const sigs = [];
+  for (const line of lines) {
+    if (/^\s*(import |from |def |class |export |function |const \w+\s*=|module\.exports|#include |struct |namespace )/.test(line)) {
+      sigs.push(line);
+      if (sigs.length >= 40) break;
+    }
+  }
+  return `# Structural summary of existing ${filePath} (${lines.length} lines — do NOT copy this file; create a new standalone module)\n${sigs.join('\n')}`;
+}
+
 function readSourceContext(repo, tasks) {
   if (!repo?.path) return [];
   const root = path.resolve(repo.path);
@@ -197,7 +219,8 @@ function readSourceContext(repo, tasks) {
     try {
       const stat = fs.statSync(resolved);
       if (!stat.isFile()) return null;
-      return { path: path.relative(root, resolved), content: fs.readFileSync(resolved, 'utf8').slice(0, 2500) };
+      const rel = path.relative(root, resolved);
+      return { path: rel, content: summarizeSourceFile(fs.readFileSync(resolved, 'utf8'), rel) };
     } catch { return null; }
   }).filter(Boolean);
 }
