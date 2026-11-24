@@ -119,8 +119,8 @@ async function runDynamicTaskValidation(runId, task, profile, repository) {
     results.push(await execShellCheck('baseline_integrity', baseBin, baseArgs, repoPath, 0, timeout));
   }
 
-  const testFiles = (task.testFiles || []).map(f => path.resolve(repoPath, f)).filter(f => fs.existsSync(f));
-  const implFiles = (task.implementationFiles || []).map(f => path.resolve(repoPath, f)).filter(f => fs.existsSync(f));
+  const testFiles = [...new Set((task.testFiles || []).map(f => path.resolve(repoPath, f)).filter(f => fs.existsSync(f)))];
+  const implFiles = [...new Set((task.implementationFiles || []).map(f => path.resolve(repoPath, f)).filter(f => fs.existsSync(f)))];
   const runner = detectTestRunnerCommand(repoPath, testFiles);
 
   // 2. Feature Discrimination (test suite must exist and fail against unmodified baseline)

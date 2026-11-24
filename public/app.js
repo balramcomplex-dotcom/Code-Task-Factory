@@ -13,6 +13,125 @@ function escapeHtml(value) {
   }[ch]));
 }
 
+const COPY_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>';
+const CHECK_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>';
+const SOUND_ON_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path></svg>';
+const SOUND_OFF_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><line x1="22" y1="9" x2="16" y2="15"></line><line x1="16" y1="9" x2="22" y2="15"></line></svg>';
+
+// Tactile Web Audio synthesizer (zero external audio files, works 100% offline)
+const soundEngine = (() => {
+  let ctx = null;
+  let enabled = (() => { try { return localStorage.getItem('forge-sound') !== 'off'; } catch { return true; } })();
+  const ensureCtx = () => {
+    if (!enabled) return null;
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return null;
+    if (!ctx) ctx = new AudioCtx();
+    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+    return ctx;
+  };
+  const tone = (freq, startOffset, duration, type = 'sine', peak = 0.08) => {
+    const c = ensureCtx();
+    if (!c) return;
+    const now = c.currentTime + startOffset;
+    const osc = c.createOscillator();
+    const gain = c.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, now);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(peak, now + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+    osc.connect(gain);
+    gain.connect(c.destination);
+    osc.start(now);
+    osc.stop(now + duration + 0.02);
+  };
+  return {
+    isEnabled: () => enabled,
+    setEnabled: val => {
+      enabled = Boolean(val);
+      try { localStorage.setItem('forge-sound', enabled ? 'on' : 'off'); } catch { /* ignore */ }
+      if (enabled) tone(660, 0, 0.09, 'sine', 0.05);
+    },
+    click: () => tone(520, 0, 0.045, 'sine', 0.035),
+    start: () => { tone(523.25, 0, 0.11, 'triangle', 0.06); tone(783.99, 0.08, 0.16, 'sine', 0.07); },
+    restart: () => { tone(440, 0, 0.09, 'triangle', 0.055); tone(587.33, 0.07, 0.1, 'triangle', 0.055); tone(783.99, 0.14, 0.15, 'sine', 0.065); },
+    stepSuccess: () => { tone(659.25, 0, 0.12, 'sine', 0.075); tone(880, 0.09, 0.2, 'sine', 0.08); },
+    complete: () => { tone(523.25, 0, 0.14, 'sine', 0.07); tone(659.25, 0.09, 0.16, 'sine', 0.07); tone(783.99, 0.18, 0.18, 'sine', 0.075); tone(1046.5, 0.27, 0.34, 'sine', 0.085); },
+    error: () => { tone(246.94, 0, 0.16, 'sawtooth', 0.055); tone(185, 0.14, 0.28, 'triangle', 0.075); }
+  };
+})();
+
+function flashCopied(btn) {
+  btn.classList.add('is-copied');
+  btn.innerHTML = CHECK_SVG;
+  setTimeout(() => { btn.classList.remove('is-copied'); btn.innerHTML = COPY_SVG; }, 1200);
+}
+
+function highlightLine(rawLine, lang = 'js') {
+  const safe = escapeHtml(rawLine);
+  if (!safe.trim()) return ' ';
+  const tokens = [];
+  const stash = (cls, text) => {
+    const id = `\u0000T${tokens.length}T\u0000`;
+    tokens.push(`<span class="${cls}">${text}</span>`);
+    return id;
+  };
+  let s = safe;
+  // 1. Comments
+  s = s.replace(/(\/\/.*$)/g, m => stash('tok-cm', m));
+  // 2. Strings
+  s = s.replace(/(&#39;(?:\\.|[^&#])*?&#39;|&quot;(?:\\.|[^&])*?&quot;|`[^`]*`)/g, m => stash('tok-str', m));
+  // 3. Error / status words
+  s = s.replace(/\b(SyntaxError|TypeError|ReferenceError|AssertionError|Error|FAIL|PASS)\b/g, m => stash('tok-err', m));
+  // 4. JSON keys
+  if (lang === 'json') {
+    s = s.replace(/(\u0000T\d+T\u0000)(\s*:)/g, (_, tok, colon) => `${tok.replace('tok-str', 'tok-key')}${colon}`);
+  }
+  // 5. Keywords
+  s = s.replace(/\b(const|let|var|function|return|async|await|if|else|for|while|try|catch|throw|new|import|from|export|default|require|module|exports|class|extends|true|false|null|undefined|in|of)\b/g, m => stash('tok-kw', m));
+  // 6. Function calls
+  s = s.replace(/\b([a-zA-Z_$][\w$]*)(?=\s*\()/g, m => stash('tok-fn', m));
+  // 7. Numbers (never matches T<n>T placeholders)
+  s = s.replace(/\b(\d+(?:\.\d+)?)\b/g, m => stash('tok-num', m));
+
+  return s.replace(/\u0000T(\d+)T\u0000/g, (_, idx) => tokens[Number(idx)] || '');
+}
+
+function renderCodeEditor(rawText, { lang = 'js', label = '' } = {}) {
+  let display = String(rawText ?? '');
+  // If artifact JSON wraps `{ files: [{ path, content }] }`, extract readable source code
+  if (lang === 'js' && display.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(display);
+      const files = Array.isArray(parsed.files) ? parsed.files : [];
+      if (files.length && files[0]?.content) {
+        display = files.map(f => `// ${f.path}\n${f.content}`).join('\n\n');
+      } else {
+        lang = 'json';
+        display = JSON.stringify(parsed, null, 2);
+      }
+    } catch { /* keep raw */ }
+  }
+  const lines = display.split(/\r?\n/);
+  const rendered = lines.map((line, i) => {
+    let diffCls = '';
+    if (lang === 'diff') {
+      if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('@@')) diffCls = ' diff-hdr';
+      else if (line.startsWith('+')) diffCls = ' diff-add';
+      else if (line.startsWith('-')) diffCls = ' diff-del';
+    }
+    return `<span class="code-line${diffCls}"><i class="code-line-num">${i + 1}</i><span>${highlightLine(line, lang)}</span></span>`;
+  }).join('');
+  return `<div class="code-editor">
+    <div class="code-editor-bar">
+      <span>${escapeHtml(label || lang)}</span>
+      <button type="button" class="btn-copy-mini" data-copy-code title="Copy code" aria-label="Copy code">${COPY_SVG}</button>
+    </div>
+    <pre class="code-box" data-raw-code="${escapeHtml(display)}"><code>${rendered}</code></pre>
+  </div>`;
+}
+
 const STATIONS = [
   { id: 'INTAKE', code: '01', label: 'Intake', subtitle: 'Pin repository & verify baseline' },
   { id: 'DISCOVERY', code: '02', label: 'Discovery', subtitle: 'Analyze repo & approve proposals' },
@@ -61,7 +180,11 @@ const state = {
     apiKey: ''
   },
   eventSource: null,
-  pollTimer: null
+  pollTimer: null,
+  lastStationStatuses: new Map(),
+  lastAlertId: null,
+  justPassed: new Set(),
+  justBlocked: new Set()
 };
 
 // ============================================================================
@@ -130,9 +253,39 @@ async function fetchRun(runId) {
 
 function applyRunUpdate(updated) {
   if (!updated?.id) return;
-  const prevStation = state.run?.id === updated.id ? state.run?.machine?.currentStation : null;
+  const sameRun = state.run?.id === updated.id;
+  const prevStation = sameRun ? state.run?.machine?.currentStation : null;
   state.runs = [updated, ...state.runs.filter(r => r.id !== updated.id)];
-  if (!state.creatingNew && (!state.run || state.run.id === updated.id)) {
+  if (!state.creatingNew && (!state.run || sameRun)) {
+    // Detect station transitions for live animations + sound cues
+    if (sameRun && updated.machine?.stations) {
+      let anyPassed = false;
+      let anyBlocked = false;
+      for (const st of updated.machine.stations) {
+        const prev = state.lastStationStatuses.get(st.id);
+        if (prev && prev !== 'PASSED' && st.status === 'PASSED') {
+          state.justPassed.add(st.id);
+          anyPassed = true;
+          setTimeout(() => { state.justPassed.delete(st.id); }, 650);
+        }
+        if (prev && !['BLOCKED', 'FAILED'].includes(prev) && ['BLOCKED', 'FAILED'].includes(st.status)) {
+          state.justBlocked.add(st.id);
+          anyBlocked = true;
+          setTimeout(() => { state.justBlocked.delete(st.id); }, 550);
+        }
+      }
+      const alertId = updated.machine?.activeBlocker?.id || null;
+      const newAlert = alertId && alertId !== state.lastAlertId && !updated.machine?.activeBlocker?.dismissed;
+      if (alertId) state.lastAlertId = alertId;
+
+      if (anyBlocked || newAlert) soundEngine.error();
+      else if (anyPassed && updated.status === 'ACCEPTED' && updated.machine.currentStation === 'EXPORT') soundEngine.complete();
+      else if (anyPassed) soundEngine.stepSuccess();
+    } else {
+      state.lastAlertId = updated.machine?.activeBlocker?.id || null;
+    }
+
+    state.lastStationStatuses = new Map((updated.machine?.stations || []).map(st => [st.id, st.status]));
     state.run = updated;
     state.executionMode = updated.executionMode || state.executionMode;
     // If the user was following the active station, auto-follow forward transitions
@@ -185,23 +338,16 @@ function renderRunSwitcher() {
 function renderTopbar() {
   renderRunSwitcher();
   const run = state.creatingNew ? null : state.run;
-  const repoEl = $('#ctxRepo');
-  const provEl = $('#ctxProvider');
   const statusEl = $('#ctxStatus');
   const cancelBtn = $('#cancelRunBtn');
   const badge = $('#eventCountBadge');
 
   if (!run) {
-    repoEl.textContent = 'New Factory Run';
-    provEl.textContent = `Provider: ${state.intakeForm.provider}`;
     statusEl.textContent = 'CONFIGURE';
     statusEl.className = 'ctx-pill ctx-status';
     cancelBtn.hidden = true;
     badge.textContent = '0';
   } else {
-    const sha = run.repository?.sourceCommit ? String(run.repository.sourceCommit).slice(0, 8) : 'unpinned';
-    repoEl.textContent = `${run.repository?.source || 'repo'}@${sha}`;
-    provEl.textContent = `${run.llm?.provider || 'local-contract'} · ${run.llm?.model || 'default'}`;
     statusEl.textContent = String(run.status || 'READY').replaceAll('_', ' ');
     statusEl.className = `ctx-pill ctx-status status-${String(run.status || '').toLowerCase()}`;
     cancelBtn.hidden = !run.machine?.isRunning;
@@ -235,7 +381,8 @@ function renderStepper() {
   }[st] || '○');
 
   list.innerHTML = nodes.map(st => {
-    const cls = `station-node st-${st.status.toLowerCase()}${viewing === st.id ? ' is-viewing' : ''}`;
+    const popCls = state.justPassed.has(st.id) ? ' just-passed' : state.justBlocked.has(st.id) ? ' just-blocked' : '';
+    const cls = `station-node st-${st.status.toLowerCase()}${viewing === st.id ? ' is-viewing' : ''}${popCls}`;
     return `<li>
       <button type="button" class="${cls}" data-station="${st.id}" ${st.inspectable ? '' : 'disabled'}>
         <div class="station-head">
@@ -250,10 +397,13 @@ function renderStepper() {
 
   list.querySelectorAll('[data-station]').forEach(btn => {
     btn.onclick = () => {
+      soundEngine.click();
       state.viewingStation = btn.dataset.station;
       renderAll();
     };
   });
+
+  positionStepperSlider();
 
   // Inspection banner if viewing a past station
   const banner = $('#inspectionBanner');
@@ -312,7 +462,7 @@ function renderIntake(run) {
             <span class="pill">${(repo.files || []).length} files</span>
             <span class="pill">${(repo.tests || []).length} test files</span>
           </div>
-          <pre class="code-box">${escapeHtml(base.command ? `$ ${base.command}\nExit code: ${base.exitCode ?? 0}\n\n${base.stdout || base.stderr || 'Baseline completed.'}` : 'Awaiting baseline log…')}</pre>
+          ${renderCodeEditor(base.command ? `$ ${base.command}\nExit code: ${base.exitCode ?? 0}\n\n${base.stdout || base.stderr || 'Baseline completed.'}` : 'Awaiting baseline log…', { lang: 'sh', label: 'baseline' })}
         </section>
         <section class="card">
           <span class="card-kicker">ACTIVE DB POLICY &amp; ENGINE</span>
@@ -473,7 +623,7 @@ function renderSpecify(run) {
         <h1>Frozen Task Specifications</h1>
         <p>Unambiguous requirements and executable acceptance criteria frozen before any code or test is written.</p>
       </div>
-      ${isRunning ? '<span class="pill"><span class="spinner-inline"></span> Specification Writer running…</span>' : ''}
+      ${isRunning ? `<span class="pill pill-live"><span class="spinner-inline"></span> ${escapeHtml(latestEventText(run) || 'Specification Writer running…')}</span>` : ''}
     </div>
     <div class="master-detail">
       <div class="task-queue">
@@ -581,7 +731,7 @@ function renderBuild(run) {
         <h1>Reference Implementation &amp; Independent Tests</h1>
         <p>Trust boundary enforced: Test Designer receives only the frozen specification — never the reference patch.</p>
       </div>
-      ${isRunning ? `<span class="pill"><span class="spinner-inline"></span> ${escapeHtml(latestEventText(run) || 'Coder & Test Designer running…')}</span>` : ''}
+      ${isRunning ? `<span class="pill pill-live"><span class="spinner-inline"></span> ${escapeHtml(latestEventText(run) || 'Coder & Test Designer running…')}</span>` : ''}
     </div>
 
     <div class="master-detail">
@@ -618,7 +768,7 @@ function renderBuild(run) {
             <div class="policy-pills" style="margin-top:0;">
               ${(selected?.implementationFiles || []).map(f => `<span class="pill">${escapeHtml(f)}</span>`).join('') || '<span class="pill">Pending build</span>'}
             </div>
-            <pre class="code-box">${escapeHtml(patchArt?.content || 'Reference patch will appear here once Build completes.')}</pre>
+            ${renderCodeEditor(patchArt?.content || 'Reference patch will appear here once Build completes.', { lang: patchArt?.kind === 'reference-patch' ? 'diff' : 'js', label: patchArt?.kind === 'reference-patch' ? 'diff' : 'js' })}
           </div>
         </section>
 
@@ -634,7 +784,7 @@ function renderBuild(run) {
             <div class="policy-pills" style="margin-top:0;">
               ${(selected?.testFiles || []).map(f => `<span class="pill">${escapeHtml(f)}</span>`).join('') || '<span class="pill">Pending tests</span>'}
             </div>
-            <pre class="code-box">${escapeHtml(testArt?.content || 'Independent test suite will appear here once Build completes.')}</pre>
+            ${renderCodeEditor(testArt?.content || 'Independent test suite will appear here once Build completes.', { lang: 'js', label: 'js' })}
           </div>
         </section>
       </div>
@@ -661,7 +811,7 @@ function renderValidate(run) {
         <p>Click any cell to inspect the exact command, exit code, duration, and stdout/stderr proof.</p>
       </div>
       <div style="display:flex;gap:8px;align-items:center;">
-        ${isRunning ? '<span class="pill"><span class="spinner-inline"></span> Running validation gates &amp; Docker Oracle…</span>' : ''}
+        ${isRunning ? '<span class="pill pill-live"><span class="spinner-inline"></span> Running validation gates &amp; Docker Oracle…</span>' : ''}
         <span class="pill ${run.oracle?.status === 'PASS' ? 'pass' : run.oracle?.status === 'FAIL' ? 'fail' : ''}">Harbor Oracle: ${escapeHtml(run.oracle?.status || 'PENDING')}</span>
       </div>
     </div>
@@ -693,21 +843,26 @@ function renderValidate(run) {
       </table>
     </section>
 
-    <section class="card" style="margin-top:16px;">
-      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;">
+    <details class="card evidence-accordion" style="margin-top:16px;" ${state.evidenceOpen !== false ? 'open' : ''}>
+      <summary id="evidenceSummary">
         <div>
           <span class="card-kicker">EVIDENCE INSPECTOR · ${escapeHtml(activeTask?.displayId || activeTask?.id || '—')}</span>
-          <h2 class="card-title">${escapeHtml(gateMeta.title)}</h2>
+          <h2 class="card-title" style="margin-bottom:4px;">${escapeHtml(gateMeta.title)}</h2>
           <p style="margin:0;color:var(--ink-soft);font-size:13px;">${escapeHtml(gateMeta.desc)}</p>
         </div>
-        <span class="pill ${activeCheck?.status === 'PASS' ? 'pass' : activeCheck?.status === 'FAIL' ? 'fail' : ''}">
-          ${escapeHtml(activeCheck?.status || 'PENDING')} · exit ${activeCheck?.exitCode ?? '—'} · ${activeCheck?.durationMs ?? 0}ms
-        </span>
-      </div>
-      <pre class="code-box">${escapeHtml(activeCheck
+        <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+          <span class="pill ${activeCheck?.status === 'PASS' ? 'pass' : activeCheck?.status === 'FAIL' ? 'fail' : ''}">
+            ${escapeHtml(activeCheck?.status || 'PENDING')} · exit ${activeCheck?.exitCode ?? '—'} · ${activeCheck?.durationMs ?? 0}ms
+          </span>
+          <span class="evidence-chevron" aria-hidden="true">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
+          </span>
+        </div>
+      </summary>
+      ${renderCodeEditor(activeCheck
         ? `$ ${activeCheck.command}\n\n${[activeCheck.stdout, activeCheck.stderr].filter(Boolean).join('\n') || '(no output)'}`
-        : 'Run Station 05 to capture deterministic execution logs for this gate.')}</pre>
-    </section>
+        : 'Run Station 05 to capture deterministic execution logs for this gate.', { lang: 'js', label: gateMeta.id })}
+    </details>
   `;
 }
 
@@ -802,21 +957,18 @@ function renderExport(run) {
           <span class="pill">Profile: ${escapeHtml(run.validationProfile || 'strict')}</span>
           <span class="pill">Rejected retained: ${(run.rejectedCandidates || []).length + (run.rejected || 0)}</span>
         </div>
-        <pre class="code-box">${escapeHtml(JSON.stringify({
+        ${renderCodeEditor(JSON.stringify({
           runId: run.id,
           status: run.status,
           sourceCommit: run.repository?.sourceCommit,
           provider: run.llm?.provider,
           packagePath: run.package?.path,
           packageChecksum: run.package?.checksum
-        }, null, 2))}</pre>
+        }, null, 2), { lang: 'json', label: 'provenance.json' })}
       </section>
       <section class="card">
-        <div style="display:flex;justify-content:space-between;align-items:center;">
-          <span class="card-kicker" style="margin:0;">REPRODUCIBILITY COMMANDS</span>
-          <button type="button" class="btn btn-subtle btn-sm" id="copyReproBtn">Copy</button>
-        </div>
-        <pre class="code-box">${escapeHtml(repro)}</pre>
+        <span class="card-kicker">REPRODUCIBILITY COMMANDS</span>
+        ${renderCodeEditor(repro, { lang: 'sh', label: 'sh' })}
       </section>
     </div>
   `;
@@ -907,7 +1059,13 @@ function latestEventText(run) {
 
 function renderTelemetryDrawer() {
   const run = state.creatingNew ? null : state.run;
-  $('#drawerRunId').textContent = run ? `${run.id} · ${run.status}` : 'No run selected';
+  $('#drawerRunId').textContent = run ? run.id : 'No run selected';
+  const metaEl = $('#drawerRunMeta');
+  if (metaEl) {
+    metaEl.textContent = run
+      ? `${run.repository?.source || 'local fixture'} · ${run.llm?.provider || 'local-contract'} (${run.llm?.model || 'default'})`
+      : 'Start or select a run';
+  }
 
   const agents = run?.agents || [];
   $('#drawerAgentList').innerHTML = agents.length
@@ -920,6 +1078,27 @@ function renderTelemetryDrawer() {
     : '<li>Waiting for orchestrator events…</li>';
 }
 
+const diagnosingAlertIds = new Set();
+
+async function requestBlockerDiagnosis(runId, alertId, force = false) {
+  const key = `${runId}:${alertId}`;
+  if (!force && diagnosingAlertIds.has(key)) return;
+  diagnosingAlertIds.add(key);
+  renderAlertModal();
+  try {
+    const updated = await api(`/api/v1/factory-runs/${encodeURIComponent(runId)}/diagnose`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ force })
+    });
+    diagnosingAlertIds.delete(key);
+    applyRunUpdate(updated);
+  } catch {
+    diagnosingAlertIds.delete(key);
+    renderAlertModal();
+  }
+}
+
 function renderAlertModal() {
   const root = $('#alertModalRoot');
   const run = state.creatingNew ? null : state.run;
@@ -928,6 +1107,13 @@ function renderAlertModal() {
   if (!blocker || blocker.dismissed) {
     root.innerHTML = '';
     return;
+  }
+
+  const diagKey = `${run.id}:${blocker.id}`;
+  const isDiagnosing = diagnosingAlertIds.has(diagKey);
+  const diag = blocker.diagnosis || null;
+  if (!diag && !isDiagnosing) {
+    requestBlockerDiagnosis(run.id, blocker.id, false);
   }
 
   const actionLabels = {
@@ -940,30 +1126,73 @@ function renderAlertModal() {
   };
 
   const sevClass = `severity-${String(blocker.severity || 'BLOCKED').toLowerCase()}`;
+  const advisorHtml = diag
+    ? `
+      <div class="advisor-block">
+        <small>WHAT HAPPENED</small>
+        <p>${escapeHtml(diag.summary)}</p>
+      </div>
+      <div class="advisor-block">
+        <small>ROOT CAUSE REASONING</small>
+        <p>${escapeHtml(diag.rootCause)}</p>
+      </div>
+      <div class="advisor-block">
+        <small>STEP-BY-STEP FIX PLAN</small>
+        <ol class="advisor-steps">
+          ${(diag.steps || []).map((step, i) => `<li><span class="advisor-step-num">${i + 1}</span><span>${escapeHtml(step.replace(/^Step\s*\d+[:.\s-]*/i, ''))}</span></li>`).join('')}
+        </ol>
+      </div>
+      <div class="advisor-block" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:6px;border-top:1px solid var(--border);">
+        <span class="pill pass">Recommended: ${escapeHtml(actionLabels[diag.recommendedAction]?.label || diag.recommendedAction)}</span>
+        <span style="font:500 10px var(--mono);color:var(--muted);">${escapeHtml(diag.provider || 'advisor')}</span>
+      </div>
+    `
+    : `<div class="advisor-block" style="padding:18px 0;text-align:center;">
+        <span class="pill pill-live"><span class="spinner-inline"></span> Reasoning on root cause &amp; fix steps…</span>
+      </div>`;
+
   root.innerHTML = `
     <div class="alert-modal" role="alertdialog" aria-modal="true" aria-labelledby="alertModalTitle">
       <div class="alert-backdrop" data-recover="DISMISS_ALERT"></div>
       <section class="alert-card ${sevClass}">
         <div class="alert-top">
           <span class="alert-badge">⚠ ORCHESTRATOR ${escapeHtml(blocker.severity || 'BLOCKED')} · ${escapeHtml(blocker.station)}</span>
-          <code style="font-size:11px;color:var(--muted);">${escapeHtml(blocker.policyRule || 'failure-default-v1')}</code>
+          <div style="display:flex;align-items:center;gap:10px;">
+            <code style="font-size:11px;color:var(--muted);">${escapeHtml(blocker.policyRule || 'failure-default-v1')}</code>
+            <button type="button" class="icon-btn" data-recover="DISMISS_ALERT" title="Close popup" aria-label="Close popup">×</button>
+          </div>
         </div>
-        <h2 id="alertModalTitle">${escapeHtml(blocker.title)}</h2>
-        <p class="alert-cause">${escapeHtml(blocker.cause)}</p>
-        <div class="alert-meta">
-          <span class="pill">Code: ${escapeHtml(blocker.code)}</span>
-          ${blocker.taskId ? `<span class="pill">Task: ${escapeHtml(blocker.taskId)}</span>` : ''}
-          ${blocker.exitCode !== null && blocker.exitCode !== undefined ? `<span class="pill fail">Exit code: ${escapeHtml(blocker.exitCode)}</span>` : ''}
+        <div class="alert-split">
+          <div class="alert-left">
+            <h2 id="alertModalTitle">${escapeHtml(blocker.title)}</h2>
+            <p class="alert-cause">${escapeHtml(blocker.cause)}</p>
+            <div class="alert-meta">
+              <span class="pill">Code: ${escapeHtml(blocker.code)}</span>
+              ${blocker.taskId ? `<span class="pill">Task: ${escapeHtml(blocker.taskId)}</span>` : ''}
+              ${blocker.exitCode !== null && blocker.exitCode !== undefined ? `<span class="pill fail">Exit code: ${escapeHtml(blocker.exitCode)}</span>` : ''}
+            </div>
+            ${blocker.command || blocker.logs ? `
+              <span class="card-kicker">DIAGNOSTIC LOGS</span>
+              ${renderCodeEditor([blocker.command ? `$ ${blocker.command}` : '', blocker.logs].filter(Boolean).join('\n\n'), { lang: 'js', label: 'diagnostic log' })}
+            ` : ''}
+          </div>
+          <aside class="alert-advisor">
+            <div class="alert-advisor-head">
+              <div>
+                <small style="display:block;font:600 10px var(--mono);color:var(--coral);letter-spacing:0.08em;">AI DIAGNOSTIC ADVISOR</small>
+                <h3>Root Cause &amp; Next-Step Fix</h3>
+              </div>
+              <button type="button" class="btn btn-subtle btn-sm" id="rediagnoseBtn" ${isDiagnosing ? 'disabled' : ''}>Re-analyze</button>
+            </div>
+            ${advisorHtml}
+          </aside>
         </div>
-        ${blocker.command || blocker.logs ? `
-          <span class="card-kicker">DIAGNOSTIC LOGS</span>
-          <pre class="code-box">${escapeHtml([blocker.command ? `$ ${blocker.command}` : '', blocker.logs].filter(Boolean).join('\n\n'))}</pre>
-        ` : ''}
         <div class="alert-actions">
-          ${(blocker.allowedActions || ['DISMISS_ALERT']).map(act => {
+          ${(blocker.allowedActions || []).filter(act => act !== 'DISMISS_ALERT').map(act => {
             const meta = actionLabels[act] || { label: act, cls: 'btn-subtle' };
             return `<button type="button" class="btn ${meta.cls}" data-recover="${escapeHtml(act)}">${escapeHtml(meta.label)}</button>`;
           }).join('')}
+          <button type="button" class="btn btn-subtle" data-recover="DISMISS_ALERT" style="margin-left:auto;">Cancel</button>
         </div>
       </section>
     </div>
@@ -971,6 +1200,9 @@ function renderAlertModal() {
 
   root.querySelectorAll('[data-recover]').forEach(btn => {
     btn.onclick = () => handleRecover(btn.dataset.recover);
+  });
+  root.querySelector('#rediagnoseBtn')?.addEventListener('click', () => {
+    requestBlockerDiagnosis(run.id, blocker.id, true);
   });
 }
 
@@ -997,17 +1229,34 @@ function bindStageEvents() {
       state.intakeForm.localPath = preset.localPath;
       state.intakeForm.repositoryUrl = preset.repositoryUrl;
       state.intakeForm.ref = preset.ref;
+      if (preset.id !== 'fixture' && state.intakeForm.provider === 'local-contract' && state.providerStatus?.ollama?.available) {
+        state.intakeForm.provider = 'ollama';
+        state.intakeForm.model = state.providerStatus.ollama.model || 'qwen2.5-coder:7b';
+      }
       renderStageCanvas();
     };
   });
 
-  $('#inLocalPath')?.addEventListener('input', e => { state.intakeForm.localPath = e.target.value; });
+  $('#inLocalPath')?.addEventListener('input', e => {
+    state.intakeForm.localPath = e.target.value;
+    const isCustom = e.target.value.trim() && e.target.value.trim() !== 'fixture-repo';
+    if (isCustom && state.intakeForm.provider === 'local-contract' && state.providerStatus?.ollama?.available) {
+      state.intakeForm.provider = 'ollama';
+      state.intakeForm.model = state.providerStatus.ollama.model || 'qwen2.5:7b';
+      const provSel = $('#inProvider');
+      const modIn = $('#inModel');
+      const endIn = $('#inEndpoint');
+      if (provSel) provSel.value = 'ollama';
+      if (modIn) modIn.value = state.intakeForm.model;
+      if (endIn) endIn.disabled = false;
+    }
+  });
   $('#inGitUrl')?.addEventListener('input', e => { state.intakeForm.repositoryUrl = e.target.value; });
   $('#inRef')?.addEventListener('input', e => { state.intakeForm.ref = e.target.value; });
   $('#inProvider')?.addEventListener('change', e => {
     const prov = e.target.value;
     state.intakeForm.provider = prov;
-    state.intakeForm.model = prov === 'gemini' ? 'gemini-2.5-flash' : prov === 'ollama' ? 'qwen2.5:7b' : 'local-deterministic';
+    state.intakeForm.model = prov === 'gemini' ? 'gemini-2.5-flash' : prov === 'ollama' ? 'qwen2.5-coder:7b' : 'local-deterministic';
     renderTopbar();
     renderStageCanvas();
   });
@@ -1050,12 +1299,16 @@ function bindStageEvents() {
     };
   });
 
-  // Station 05 matrix cell selection
+  // Station 05 matrix cell selection & accordion toggle
   document.querySelectorAll('[data-gate-task]').forEach(btn => {
     btn.onclick = () => {
       state.selectedGateCell = { taskId: btn.dataset.gateTask, checkName: btn.dataset.gateName };
+      state.evidenceOpen = true;
       renderStageCanvas();
     };
+  });
+  document.querySelector('.evidence-accordion')?.addEventListener('toggle', e => {
+    state.evidenceOpen = e.currentTarget.open;
   });
 
   // Station 06/07 actions
@@ -1073,6 +1326,7 @@ function bindStageEvents() {
 }
 
 async function handleStartRun() {
+  soundEngine.start();
   state.busyAction = true;
   renderStageFooter();
   try {
@@ -1111,6 +1365,7 @@ async function handleStartRun() {
 
 async function handleAdvance() {
   if (!state.run) return;
+  soundEngine.start();
   state.busyAction = true;
   renderStageFooter();
   try {
@@ -1132,6 +1387,8 @@ async function handleAdvance() {
 
 async function handleRecover(action, extra = {}) {
   if (!state.run) return;
+  if (action === 'DISMISS_ALERT') soundEngine.click();
+  else soundEngine.restart();
   try {
     const updated = await api(`/api/v1/factory-runs/${encodeURIComponent(state.run.id)}/recover`, {
       method: 'POST',
@@ -1194,8 +1451,88 @@ $('#cancelRunBtn').onclick = async () => {
   applyRunUpdate(updated);
 };
 
-$('#drawerToggleBtn').onclick = () => { $('#telemetryDrawer').hidden = !$('#telemetryDrawer').hidden; };
-$('#drawerCloseBtn').onclick = () => { $('#telemetryDrawer').hidden = true; };
+const SUN_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path></svg>';
+const MOON_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>';
+
+function applyCodeTheme(theme) {
+  const mode = theme === 'dark' ? 'dark' : 'light';
+  document.documentElement.dataset.codeTheme = mode;
+  try { localStorage.setItem('forge-code-theme', mode); } catch { /* ignore */ }
+  const btn = $('#themeToggleBtn');
+  if (btn) {
+    btn.innerHTML = mode === 'dark' ? SUN_SVG : MOON_SVG;
+    btn.title = mode === 'dark' ? 'Code snippets: switch to Light mode' : 'Code snippets: switch to Dark mode';
+  }
+}
+
+function renderSoundButton() {
+  const btn = $('#soundToggleBtn');
+  if (!btn) return;
+  const on = soundEngine.isEnabled();
+  btn.innerHTML = on ? SOUND_ON_SVG : SOUND_OFF_SVG;
+  btn.title = on ? 'Sound effects: ON (click to mute)' : 'Sound effects: OFF (click to enable)';
+}
+
+$('#soundToggleBtn')?.addEventListener('click', () => {
+  soundEngine.setEnabled(!soundEngine.isEnabled());
+  renderSoundButton();
+});
+renderSoundButton();
+
+$('#themeToggleBtn')?.addEventListener('click', () => {
+  const currentTheme = document.documentElement.dataset.codeTheme === 'dark' ? 'dark' : 'light';
+  applyCodeTheme(currentTheme === 'dark' ? 'light' : 'dark');
+});
+
+applyCodeTheme((() => { try { return localStorage.getItem('forge-code-theme') || 'light'; } catch { return 'light'; } })());
+
+function positionStepperSlider() {
+  const list = $('#stepperList');
+  const activeBtn = list?.querySelector('.station-node.is-viewing');
+  const activeLi = activeBtn?.closest('li');
+  if (!list || !activeLi) return;
+  const isFirst = activeLi === list.firstElementChild;
+  const isLast = activeLi === list.lastElementChild;
+  const insetLeft = isFirst ? 6 : 2;
+  const insetRight = isLast ? 6 : 15;
+  const width = Math.max(28, activeLi.offsetWidth - insetLeft - insetRight);
+  list.style.setProperty('--slider-left', `${activeLi.offsetLeft + insetLeft}px`);
+  list.style.setProperty('--slider-width', `${width}px`);
+}
+
+window.addEventListener('resize', () => requestAnimationFrame(positionStepperSlider));
+
+$('#drawerToggleBtn').onclick = () => {
+  $('#workspaceLayout').classList.toggle('rail-collapsed');
+  setTimeout(positionStepperSlider, 300);
+};
+$('#drawerCloseBtn').onclick = () => {
+  $('#workspaceLayout').classList.add('rail-collapsed');
+  setTimeout(positionStepperSlider, 300);
+};
+document.addEventListener('click', e => {
+  const btn = e.target.closest('[data-copy-code]');
+  if (!btn) return;
+  const pre = btn.closest('.code-editor')?.querySelector('.code-box');
+  const raw = pre?.dataset.rawCode || pre?.textContent || '';
+  navigator.clipboard?.writeText(raw);
+  flashCopied(btn);
+});
+
+$('#copyAgentsBtn')?.addEventListener('click', e => {
+  const btn = e.currentTarget;
+  const agents = state.run?.agents || [];
+  const text = agents.map(a => `${a.name || a.agentId} | ${a.status} | ${a.durationMs || 0}ms`).join('\n') || 'No agent executions recorded.';
+  navigator.clipboard?.writeText(text);
+  flashCopied(btn);
+});
+$('#copyLogsBtn')?.addEventListener('click', e => {
+  const btn = e.currentTarget;
+  const events = [...(state.run?.events || [])].reverse();
+  const text = events.map(ev => `${formatTime(ev.at)} [${ev.stage || 'SYS'}] ${ev.message}`).join('\n') || 'No events recorded.';
+  navigator.clipboard?.writeText(text);
+  flashCopied(btn);
+});
 $('#returnActiveBtn').onclick = () => {
   if (!state.run) return;
   state.viewingStation = state.run.machine?.currentStation;
@@ -1211,6 +1548,10 @@ $('#reopenAlertBtn').onclick = () => {
 async function init() {
   try {
     state.providerStatus = await api('/api/v1/llm/providers');
+    if (state.providerStatus?.ollama?.available) {
+      state.intakeForm.provider = 'ollama';
+      state.intakeForm.model = state.providerStatus.ollama.model || 'qwen2.5:7b';
+    }
   } catch { /* ignore */ }
   try {
     state.runs = await api('/api/v1/factory-runs');

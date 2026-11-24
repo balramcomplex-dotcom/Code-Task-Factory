@@ -5,6 +5,7 @@ const {
   runDiscoveryPipeline,
   runSpecificationPipeline,
   runBuildPipeline,
+  diagnoseBlocker,
   normalizeConfig,
   provider: resolveProvider
 } = require('./agents');
@@ -189,11 +190,11 @@ function computeMachineState(run) {
   };
 
   const stationSummaries = {
-    INTAKE: baselinePassed ? `${String(run.repository?.sourceCommit || '').slice(0, 8)} · Baseline PASS` : (run.repository?.baseline?.status === 'FAIL' ? 'Baseline FAIL' : 'Pending intake'),
+    INTAKE: baselinePassed ? 'Baseline PASS' : (run.repository?.baseline?.status === 'FAIL' ? 'Baseline FAIL' : 'Pending intake'),
     DISCOVERY: proposals.length ? `${approvedProposals.length}/${proposals.length} approved` : 'Awaiting analysis',
     SPECIFY: tasks.length ? `${tasks.filter(t => t.specification || t.status !== 'PROPOSED').length}/${tasks.length} specs frozen` : 'Locked',
     BUILD: tasks.length ? `${tasks.filter(t => (t.artifacts?.length || 0) > 0 || (t.implementationFiles?.length || 0) > 0).length}/${tasks.length} built` : 'Locked',
-    VALIDATE: validatedTasks.length ? `${acceptedTasks.length}/${tasks.length} passed · Oracle ${run.oracle?.status || 'PENDING'}` : 'Locked',
+    VALIDATE: validatedTasks.length ? `${acceptedTasks.length}/${tasks.length} passed\nOracle ${run.oracle?.status || 'PENDING'}` : 'Locked',
     PACKAGE: packageReady ? `${run.package.taskPackages?.length || acceptedTasks.length} Harbor bundles` : 'Locked',
     EXPORT: exported ? `${run.status} (${acceptedTasks.length}/${run.targetAccepted || 5})` : 'Locked'
   };
@@ -365,19 +366,58 @@ function normalizeToCommonJs(code) {
   return out;
 }
 
-function materializeAgentOutput(run, output) {
+function applyPolicySyntaxFixes(code, { cjs = false } = {}) {
+  let content = String(code || '');
+  const appliedFixes = [];
+
+  if (cjs) {
+    const converted = normalizeToCommonJs(content);
+    if (converted !== content) {
+      content = converted;
+      appliedFixes.push('normalized ESM import/export to CommonJS');
+    }
+  }
+
+  // Policy Fixer: add missing `async` on Jest/Node test callbacks that use `await`
+  if (/\bawait\b/.test(content)) {
+    const fixedAsync = content
+      .replace(/(\b(?:it|test)\s*\(\s*['"`][^'"`]+['"`]\s*,\s*)(?!async\b)(\([^)]*\)\s*=>\s*\{)/g, '$1async $2')
+      .replace(/(\b(?:it|test)\s*\(\s*['"`][^'"`]+['"`]\s*,\s*)(?!async\b)(function\s*\([^)]*\)\s*\{)/g, '$1async $2')
+      .replace(/(\b(?:beforeEach|afterEach|beforeAll|afterAll)\s*\(\s*)(?!async\b)(\([^)]*\)\s*=>\s*\{)/g, '$1async $2');
+    if (fixedAsync !== content) {
+      content = fixedAsync;
+      appliedFixes.push('added missing async keyword to test callback using await');
+    }
+  }
+
+  return { content, appliedFixes };
+}
+
+function materializeAgentOutput(run, output, { protectPaths = new Set(), onPolicyFix = null } = {}) {
   const root = path.resolve(run.repository.path);
   const cjs = isCommonJsRepo(root);
   const files = extractFileEntries(output);
   const written = [];
   for (const file of files) {
-    const cleaned = file.path.startsWith(`${root}${path.sep}`) ? path.relative(root, file.path) : file.path.replace(/^\/+/, '');
+    let cleaned = file.path.startsWith(`${root}${path.sep}`) ? path.relative(root, file.path) : file.path.replace(/^\/+/, '');
+    if (protectPaths.has(cleaned)) {
+      const dir = path.dirname(cleaned);
+      const base = path.basename(cleaned);
+      cleaned = path.join(dir, `forge-feature-${base}`);
+    }
     const target = path.resolve(root, cleaned);
     if (!(target === root || target.startsWith(`${root}${path.sep}`))) {
       throw new Error(`Generated file escapes repository root: ${file.path}`);
     }
     fs.mkdirSync(path.dirname(target), { recursive: true });
-    const content = cjs && /\.(js|cjs)$/.test(target) ? normalizeToCommonJs(file.content) : file.content;
+    let content = file.content;
+    if (/\.(js|cjs)$/.test(target)) {
+      const fixed = applyPolicySyntaxFixes(content, { cjs });
+      content = fixed.content;
+      if (fixed.appliedFixes.length && typeof onPolicyFix === 'function') {
+        onPolicyFix(path.relative(root, target), fixed.appliedFixes);
+      }
+    }
     fs.writeFileSync(target, content, 'utf8');
     written.push(path.relative(root, target));
   }
@@ -890,8 +930,22 @@ async function runBuildStage(runId, configuredLlm = {}) {
       }
     }
 
-    const writtenImpl = materializeAgentOutput(initial, result.coding?.output);
-    const writtenTests = materializeAgentOutput(initial, result.testing?.output);
+    const policyFixEvents = [];
+    const onPolicyFix = (filePath, fixes) => {
+      policyFixEvents.push({
+        stage: 'POLICY_FIXER',
+        status: 'COMPLETED',
+        message: `Policy fixer (failure-default-v1) applied to ${filePath}: ${fixes.join('; ')}`
+      });
+    };
+
+    const writtenImpl = materializeAgentOutput(initial, result.coding?.output, { onPolicyFix });
+    const writtenTests = materializeAgentOutput(initial, result.testing?.output, { protectPaths: originalTests, onPolicyFix });
+    if (policyFixEvents.length) {
+      updateRun(runId, run => {
+        for (const ev of policyFixEvents) pushEvent(run, ev);
+      });
+    }
 
     const updatedTasks = [];
     const missingFiles = [];
@@ -1441,10 +1495,28 @@ async function cancelRun(runId) {
   const updated = updateRun(runId, run => {
     run.status = 'CANCELLED';
     run.stage = 'CANCELLED';
+    if (run.activeBlocker) run.activeBlocker.dismissed = true;
     pushEvent(run, { stage: 'CANCELLED', status: 'CANCELLED', message: 'Run cancelled by operator' });
   });
   if (!updated) throw new Error(`Run ${runId} not found`);
   return updated;
+}
+
+async function diagnoseActiveBlocker(runId, { force = false } = {}) {
+  const run = getRun(runId);
+  if (!run) throw new Error('Run not found');
+  const blocker = run.activeBlocker;
+  if (!blocker) throw new Error('No active blocker on this run');
+  if (blocker.diagnosis && !force) return run;
+
+  const diagnosis = await diagnoseBlocker(blocker, run.repository || {}, run.llm || {});
+  return updateRun(runId, r => {
+    if (r.activeBlocker && r.activeBlocker.id === blocker.id) {
+      r.activeBlocker.diagnosis = { ...diagnosis, generatedAt: new Date().toISOString() };
+    }
+    const existing = (r.alerts || []).find(a => a.id === blocker.id);
+    if (existing) existing.diagnosis = { ...diagnosis, generatedAt: new Date().toISOString() };
+  });
 }
 
 module.exports = {
@@ -1459,6 +1531,7 @@ module.exports = {
   advance,
   setExecutionMode,
   recover,
+  diagnoseActiveBlocker,
   cancelRun,
   createBlocker,
   emitBlocker

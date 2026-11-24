@@ -11,7 +11,7 @@ function normalizeConfig(config = {}) {
   const providerName = selected.startsWith('gemini') ? 'gemini' : selected.startsWith('ollama') ? 'ollama' : 'local-contract';
   return {
     provider: providerName,
-    model: config.model || (providerName === 'gemini' ? process.env.GEMINI_MODEL : process.env.OLLAMA_MODEL) || (providerName === 'ollama' ? 'qwen2.5:7b' : 'gemini-2.5-flash'),
+    model: config.model || (providerName === 'gemini' ? process.env.GEMINI_MODEL : process.env.OLLAMA_MODEL) || (providerName === 'ollama' ? 'qwen2.5-coder:7b' : 'gemini-2.5-flash'),
     endpoint: (config.endpoint || process.env.OLLAMA_ENDPOINT || 'http://127.0.0.1:11434').replace(/\/$/, ''),
     apiKey: config.apiKey || process.env.GEMINI_LLM_KEY || ''
   };
@@ -85,14 +85,16 @@ async function runAgent(agent, prompt, input, outputFactory, llmConfig, progress
   }
   if (agent?.id === 'solution-coder' && input?.mode === 'implementation' && prompt) {
     const modRule = input.moduleSystem === 'commonjs' ? ' CRITICAL: Repository uses CommonJS (require/module.exports). NEVER use ESM import/export syntax.' : '';
+    const depsRule = Array.isArray(input.installedDependencies) ? ` Only import Node built-ins, files from fileList, or these installed packages: [${input.installedDependencies.join(', ')}].` : '';
     const repairRule = input.repairFeedback ? ` Previous validation failed with: ${input.repairFeedback}. Fix this exact issue.` : '';
-    prompt = { ...prompt, system_prompt: `${prompt.system_prompt} Return JSON with a files array. Every item must be {path,content}; content must be the complete file contents to write into the repository. Do not return only file names or metadata.${modRule}${repairRule}` };
+    prompt = { ...prompt, system_prompt: `${prompt.system_prompt} Return JSON with a files array. Every item must be {path,content}; content must be the complete file contents to write into the repository. Do not return only file names or metadata.${modRule}${depsRule}${repairRule}` };
   }
   if (agent?.id === 'test-designer' && input?.mode === 'test-design' && prompt) {
     const modRule = input.moduleSystem === 'commonjs' ? ' CRITICAL: Repository uses CommonJS (require/module.exports). NEVER use ESM import/export syntax.' : '';
     const runnerRule = input.testRunner ? ` Use ${input.testRunner} syntax matching the repository test suite.` : '';
+    const depsRule = Array.isArray(input.installedDependencies) ? ` Compute exact relative require() paths from your test file path to files in fileList. NEVER import third-party packages outside installedDependencies: [${input.installedDependencies.join(', ')}].` : '';
     const repairRule = input.repairFeedback ? ` Previous validation failed with: ${input.repairFeedback}. Fix this exact issue and avoid duplicate variable declarations.` : '';
-    prompt = { ...prompt, system_prompt: `${prompt.system_prompt} Return JSON with a files array. Every item must be {path,content}; content must be the complete test file contents to write into the repository.${modRule}${runnerRule}${repairRule}` };
+    prompt = { ...prompt, system_prompt: `${prompt.system_prompt} Return JSON with a files array. Every item must be {path,content}; content must be the complete test file contents to write into the repository.${modRule}${runnerRule}${depsRule}${repairRule}` };
   }
   if (signal?.aborted) throw new Error('Execution cancelled by operator');
   const selectedProvider = provider(llmConfig); const started = Date.now();
@@ -134,7 +136,29 @@ async function runDiscoveryPipeline(repo, policy = { config_json: { targetAccept
   return { analyst, planner, proposals: normalizeProposals(planner.output, repo), provider: provider(llmConfig), model: model(llmConfig) };
 }
 
-async function runSpecificationPipeline(repo, tasks, llmConfig = {}, progress = () => {}, signal) { const agents = await loadAgentDefinitions(); const prompts = await loadActivePrompts(); const specAgent = agents.find(agent => agent.id === 'spec-writer'); const specPrompt = prompts.find(item => item.agent_id === 'spec-writer'); const specifications = []; for (const task of tasks) { const specification = await runAgent(specAgent, specPrompt, { mode: 'task-specification', taskId: task.id, title: task.title, summary: task.summary, requirements: task.requirements || [], acceptanceCriteria: task.checks || [], sourceFiles: task.sourceFiles || [], repository: { source: repo.source, sourceCommit: repo.sourceCommit, language: repo.language } }, () => ({ taskId: task.id, title: task.title, requirements: task.requirements || [task.summary], acceptanceCriteria: task.checks || [], implementationNotes: `Implement ${task.title} within the supplied repository context.` }), llmConfig, progress, signal); specifications.push(specification); } return { agents: specifications, specifications, provider: provider(llmConfig), model: model(llmConfig) }; }
+async function runSpecificationPipeline(repo, tasks, llmConfig = {}, progress = () => {}, signal) {
+  const agents = await loadAgentDefinitions();
+  const prompts = await loadActivePrompts();
+  const specAgent = agents.find(agent => agent.id === 'spec-writer');
+  const specPrompt = prompts.find(item => item.agent_id === 'spec-writer');
+  const specifications = [];
+  for (let i = 0; i < tasks.length; i++) {
+    const task = tasks[i];
+    const label = `${task.displayId || task.id} (${i + 1}/${tasks.length})`;
+    const namedAgent = { ...specAgent, name: `Specification Writer · ${label}` };
+    const specification = await runAgent(
+      namedAgent,
+      specPrompt,
+      { mode: 'task-specification', taskId: task.id, title: task.title, summary: task.summary, requirements: task.requirements || [], acceptanceCriteria: task.checks || [], sourceFiles: task.sourceFiles || [], repository: { source: repo.source, sourceCommit: repo.sourceCommit, language: repo.language } },
+      () => ({ taskId: task.id, title: task.title, requirements: task.requirements || [task.summary], acceptanceCriteria: task.checks || [], implementationNotes: `Implement ${task.title} within the supplied repository context.` }),
+      llmConfig,
+      progress,
+      signal
+    );
+    specifications.push(specification);
+  }
+  return { agents: specifications, specifications, provider: provider(llmConfig), model: model(llmConfig) };
+}
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -164,7 +188,7 @@ function collectFiles(output) {
 }
 
 function detectRepoConventions(repo) {
-  const result = { moduleSystem: 'commonjs', testRunner: 'node:test' };
+  const result = { moduleSystem: 'commonjs', testRunner: 'node:test', installedDependencies: [] };
   if (!repo?.path) return result;
   const pkgPath = path.join(path.resolve(repo.path), 'package.json');
   if (fs.existsSync(pkgPath)) {
@@ -172,6 +196,7 @@ function detectRepoConventions(repo) {
       const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
       if (pkg.type === 'module') result.moduleSystem = 'esm';
       const deps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
+      result.installedDependencies = Object.keys(deps).sort();
       const testScript = String(pkg.scripts?.test || '');
       if (deps.jest || testScript.includes('jest')) result.testRunner = 'jest';
       else if (deps.vitest || testScript.includes('vitest')) result.testRunner = 'vitest';
@@ -187,6 +212,7 @@ async function runBuildPipeline(repo, tasks, specifications, llmConfig = {}, pro
   const get = id => agents.find(agent => agent.id === id);
   const prompt = id => prompts.find(item => item.agent_id === id);
   const conventions = detectRepoConventions(repo);
+  const fileList = (repo.files || []).slice(0, 60);
 
   const codingRuns = [];
   const codingFiles = [];
@@ -206,7 +232,7 @@ async function runBuildPipeline(repo, tasks, specifications, llmConfig = {}, pro
     const run = await runAgent(
       coderAgent,
       prompt('solution-coder'),
-      { mode: 'implementation', repository: repo.sourceCommit, repositoryLanguage: repo.language, moduleSystem: conventions.moduleSystem, testRunner: conventions.testRunner, repairFeedback, specification: spec, existingFiles },
+      { mode: 'implementation', repository: repo.sourceCommit, repositoryLanguage: repo.language, moduleSystem: conventions.moduleSystem, testRunner: conventions.testRunner, installedDependencies: conventions.installedDependencies, fileList, repairFeedback, specification: spec, existingFiles },
       () => ({ patches: [{ taskId: task.id, files: task.sourceFiles || [], status: 'GENERATED' }] }),
       llmConfig,
       progress,
@@ -235,7 +261,7 @@ async function runBuildPipeline(repo, tasks, specifications, llmConfig = {}, pro
     const run = await runAgent(
       testerAgent,
       prompt('test-designer'),
-      { mode: 'test-design', repository: repo.sourceCommit, repositoryLanguage: repo.language, moduleSystem: conventions.moduleSystem, testRunner: conventions.testRunner, repairFeedback, specification: spec, existingFiles, referenceSolutionHidden: true },
+      { mode: 'test-design', repository: repo.sourceCommit, repositoryLanguage: repo.language, moduleSystem: conventions.moduleSystem, testRunner: conventions.testRunner, installedDependencies: conventions.installedDependencies, fileList, repairFeedback, specification: spec, existingFiles, referenceSolutionHidden: true },
       () => ({ suites: [{ taskId: task.id, checks: task.checks || [], status: 'GENERATED' }] }),
       llmConfig,
       progress,
@@ -284,4 +310,97 @@ async function providerStatus() {
   return { ollama: { available: ollamaAvailable, endpoint: ollama.endpoint, model: ollama.model }, gemini: { configured: Boolean(process.env.GEMINI_LLM_KEY), model: process.env.GEMINI_MODEL || 'gemini-2.5-flash' } };
 }
 
-module.exports = { runAgentPipeline, runDiscoveryPipeline, runSpecificationPipeline, runBuildPipeline, provider, providerStatus, normalizeConfig, abortProviderRequests };
+function fallbackDiagnosis(blocker) {
+  const text = `${blocker?.title || ''} ${blocker?.cause || ''} ${blocker?.logs || ''}`;
+  if (/Cannot find module ['"]([^'"]+)['"]/.test(text)) {
+    const mod = text.match(/Cannot find module ['"]([^'"]+)['"]/)?.[1] || 'module';
+    return {
+      provider: 'deterministic-advisor',
+      summary: `A generated test or source file imported "${mod}", which could not be resolved from its folder depth or package.json.`,
+      rootCause: `Relative require() path depth is off (e.g. ../ instead of ../../) or "${mod}" is not installed in the repository's dependencies.`,
+      steps: [
+        `Check the directory depth of the failing test file and align its require() path to match the repository's real file tree.`,
+        `Verify whether "${mod}" exists in package.json; if not, replace it with an installed package or Node built-in.`,
+        `Click "Trigger Policy Repair" so the Coder/Test Designer regenerates the file using this exact error feedback.`
+      ],
+      recommendedAction: 'TRIGGER_REPAIR'
+    };
+  }
+  if (/is not a function/.test(text)) {
+    const fn = text.match(/(\w+)\s+is not a function/)?.[1] || 'the exported function';
+    return {
+      provider: 'deterministic-advisor',
+      summary: `Existing baseline tests failed because "${fn}" is no longer exported as a function.`,
+      rootCause: `The reference implementation overwrote or renamed "${fn}" in module.exports, causing a regression caught by Harbor Oracle.`,
+      steps: [
+        `Preserve the original exported function signature for "${fn}" in module.exports.`,
+        `Add new feature behavior alongside existing exports rather than replacing the file's public API.`,
+        `Click "Trigger Policy Repair" to rebuild while keeping baseline exports intact.`
+      ],
+      recommendedAction: 'TRIGGER_REPAIR'
+    };
+  }
+  if (/await is only valid in async functions|Cannot use import statement|describe is not defined|test is not defined/.test(text)) {
+    return {
+      provider: 'deterministic-advisor',
+      summary: `The generated test file contains a JavaScript module or test-runner syntax error.`,
+      rootCause: `Mismatch between generated syntax (ESM import, missing async, or Jest globals) and the repository's CommonJS / test-runner runtime.`,
+      steps: [
+        `Ensure CommonJS require()/module.exports is used and all test callbacks containing await are marked async.`,
+        `For node:test repos, explicitly import { describe, it, test } = require('node:test').`,
+        `Click "Trigger Policy Repair" — FORGE's Policy Fixer will normalize syntax and re-validate.`
+      ],
+      recommendedAction: 'TRIGGER_REPAIR'
+    };
+  }
+  return {
+    provider: 'deterministic-advisor',
+    summary: blocker?.cause || `${blocker?.station || 'Stage'} halted because a mandatory gate failed.`,
+    rootCause: `Policy "${blocker?.policyRule || 'failure-default-v1'}" blocked forward progress to prevent exporting an unverified task.`,
+    steps: [
+      `Inspect the failing command and error trace in Diagnostic Logs on the left.`,
+      `If repair budget remains, click "Trigger Policy Repair" to feed this error back to the agents.`,
+      `Otherwise restart from the previous station or switch to a stronger model (e.g. Gemini 2.5 Flash) for complex repositories.`
+    ],
+    recommendedAction: (blocker?.allowedActions || []).includes('TRIGGER_REPAIR') ? 'TRIGGER_REPAIR' : 'RETRY_STAGE'
+  };
+}
+
+async function diagnoseBlocker(blocker, repository = {}, llmConfig = {}) {
+  const selected = normalizeConfig(llmConfig);
+  const resolvedProvider = provider(selected);
+  if (resolvedProvider === 'local-contract') {
+    return fallbackDiagnosis(blocker);
+  }
+  const prompt = {
+    system_prompt: 'You are FORGE Diagnostic Advisor. Analyze a Coding Task Factory validation or build failure and return concise, actionable JSON: {"summary":"1 sentence what failed","rootCause":"concise technical reason","steps":["Step 1 ...","Step 2 ...","Step 3 ..."],"recommendedAction":"TRIGGER_REPAIR|RETRY_STAGE|RESTART_FROM_BUILD|QUARANTINE_AND_CONTINUE"}. Keep steps concrete and under 25 words each.'
+  };
+  const input = {
+    station: blocker.station,
+    code: blocker.code,
+    title: blocker.title,
+    cause: blocker.cause,
+    command: blocker.command,
+    exitCode: blocker.exitCode,
+    repository: { source: repository.source, language: repository.language },
+    allowedActions: blocker.allowedActions,
+    logsTail: String(blocker.logs || '').slice(-2200)
+  };
+  try {
+    const raw = resolvedProvider === 'gemini-generate-content'
+      ? await callGemini(prompt, input, selected)
+      : await callOllama(prompt, input, selected);
+    const steps = Array.isArray(raw?.steps) && raw.steps.length ? raw.steps.map(String) : fallbackDiagnosis(blocker).steps;
+    return {
+      provider: `${resolvedProvider} (${selected.model})`,
+      summary: String(raw?.summary || blocker.cause || 'Stage blocked.'),
+      rootCause: String(raw?.rootCause || blocker.cause || 'Validation gate failed.'),
+      steps,
+      recommendedAction: String(raw?.recommendedAction || (blocker.allowedActions || [])[0] || 'RETRY_STAGE')
+    };
+  } catch {
+    return fallbackDiagnosis(blocker);
+  }
+}
+
+module.exports = { runAgentPipeline, runDiscoveryPipeline, runSpecificationPipeline, runBuildPipeline, diagnoseBlocker, provider, providerStatus, normalizeConfig, abortProviderRequests };

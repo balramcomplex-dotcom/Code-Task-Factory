@@ -98,6 +98,12 @@ async function route(req, res) {
     return json(res, 202, await orchestrator.recover(recoverMatch[1], input.action, input));
   }
 
+  const diagnoseMatch = url.pathname.match(/^\/api\/v1\/factory-runs\/([^/]+)\/diagnose$/);
+  if (req.method === 'POST' && diagnoseMatch) {
+    const input = await body(req);
+    return json(res, 200, await orchestrator.diagnoseActiveBlocker(diagnoseMatch[1], { force: Boolean(input.force) }));
+  }
+
   // Backward-compatible stage endpoints routed through Orchestrator
   const specifyMatch = url.pathname.match(/^\/api\/v1\/factory-runs\/([^/]+)\/specify$/);
   if (req.method === 'POST' && specifyMatch) {

@@ -24,12 +24,14 @@ async function intakeRepository(input = {}, runId) {
     localPath = cloneRoot;
   } else {
     if (!fs.existsSync(requestedPath)) throw new Error(`Repository path does not exist: ${requestedPath}`);
-    // Isolate non-fixture local repositories into a per-run workspace copy so FORGE never mutates the user's source directory
-    if (requestedPath !== fixturePath) {
+    // Isolate local repositories into a per-run workspace copy (only keep fixture-repo in-place for read-only local-contract mode)
+    const isLocalContractFixture = requestedPath === fixturePath && String(input.llm?.provider || '').toLowerCase() === 'local-contract';
+    if (!isLocalContractFixture) {
       const workspaceRoot = path.join(ROOT, 'data', 'workspaces', runId);
       fs.mkdirSync(path.dirname(workspaceRoot), { recursive: true });
       fs.cpSync(requestedPath, workspaceRoot, {
         recursive: true,
+        verbatimSymlinks: true,
         filter: src => path.basename(src) !== '.git'
       });
       localPath = workspaceRoot;

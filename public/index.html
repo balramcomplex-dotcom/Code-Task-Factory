@@ -7,76 +7,93 @@
     <link rel="stylesheet" href="/styles.css">
   </head>
   <body>
-    <div class="app-shell">
-      <header class="topbar">
-        <div class="topbar-left">
-          <div class="brand">
-            <span class="brand-mark" aria-hidden="true">✦</span>
-            <div class="brand-text">
-              <strong>FORGE</strong>
-              <small>TASK FACTORY ORCHESTRATOR</small>
+    <div class="app-shell" id="workspaceLayout">
+      <div class="main-column">
+        <header class="topbar">
+          <div class="topbar-left">
+            <div class="brand">
+              <span class="brand-mark" aria-hidden="true">✦</span>
+              <div class="brand-text">
+                <strong>FORGE</strong>
+                <small>TASK FACTORY ORCHESTRATOR</small>
+              </div>
+            </div>
+            <div class="run-switcher">
+              <select id="runSelect" aria-label="Select factory run"></select>
+              <button id="newRunBtn" type="button" class="btn btn-subtle">+ New Run</button>
             </div>
           </div>
-          <div class="run-switcher">
-            <select id="runSelect" aria-label="Select factory run"></select>
-            <button id="newRunBtn" type="button" class="btn btn-subtle">+ New Run</button>
+
+          <div class="topbar-right">
+            <div class="mode-toggle" role="group" aria-label="Execution mode">
+              <button id="modeAutoBtn" type="button" class="mode-btn active" data-mode="auto_pilot" title="Auto-Pilot: automatically advances stations; pauses on approval or blockers" aria-label="Auto-Pilot mode">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2"></path><path d="M20 14h2"></path><path d="M15 13v2"></path><path d="M9 13v2"></path></svg>
+              </button>
+              <button id="modeStepBtn" type="button" class="mode-btn" data-mode="step_by_step" title="Step-by-Step: pauses at every station exit gate" aria-label="Step-by-Step mode">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="5 4 15 12 5 20 5 4"></polygon><line x1="19" y1="5" x2="19" y2="19"></line></svg>
+              </button>
+            </div>
+            <button id="cancelRunBtn" type="button" class="btn btn-danger-ghost" hidden>Cancel</button>
+            <button id="soundToggleBtn" type="button" class="btn btn-subtle btn-icon" title="Toggle factory sound effects" aria-label="Toggle factory sound effects"></button>
+            <button id="themeToggleBtn" type="button" class="btn btn-subtle btn-icon" title="Code snippets: switch Light / Dark mode" aria-label="Switch code snippet light or dark mode"></button>
+            <button id="drawerToggleBtn" type="button" class="btn btn-subtle btn-logs-icon" title="Toggle Orchestrator Telemetry Rail" aria-label="Toggle Orchestrator Telemetry Rail">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"></rect><line x1="15" y1="3" x2="15" y2="21"></line></svg>
+              <span id="eventCountBadge" class="badge">0</span>
+            </button>
           </div>
+        </header>
+
+        <nav class="stepper-bar" aria-label="Factory state machine">
+          <ol id="stepperList" class="stepper-list"></ol>
+        </nav>
+
+        <div id="inspectionBanner" class="inspection-banner" hidden>
+          <span id="inspectionBannerText">Inspecting completed station</span>
+          <button id="returnActiveBtn" type="button" class="btn btn-dark btn-sm">Return to Active Station →</button>
         </div>
 
-        <div class="topbar-center" id="runContextBar">
-          <span class="ctx-pill" id="ctxRepo">No active run</span>
-          <span class="ctx-pill ctx-provider" id="ctxProvider">Provider: —</span>
-          <span class="ctx-pill ctx-status" id="ctxStatus">READY</span>
+        <div id="dismissedAlertBar" class="dismissed-alert-bar" hidden>
+          <span id="dismissedAlertText">Active blocker on this run</span>
+          <button id="reopenAlertBtn" type="button" class="btn btn-danger btn-sm">Inspect Blocker &amp; Recover</button>
         </div>
 
-        <div class="topbar-right">
-          <div class="mode-toggle" role="group" aria-label="Execution mode">
-            <button id="modeAutoBtn" type="button" class="mode-btn active" data-mode="auto_pilot" title="Automatically advances stations; pauses on approval or blockers">Auto-Pilot</button>
-            <button id="modeStepBtn" type="button" class="mode-btn" data-mode="step_by_step" title="Pauses at every station exit gate">Step-by-Step</button>
-          </div>
-          <button id="cancelRunBtn" type="button" class="btn btn-danger-ghost" hidden>Cancel</button>
-          <button id="drawerToggleBtn" type="button" class="btn btn-subtle">
-            Logs <span id="eventCountBadge" class="badge">0</span>
-          </button>
-        </div>
-      </header>
+        <main id="stageCanvas" class="stage-canvas" aria-live="polite"></main>
 
-      <nav class="stepper-bar" aria-label="Factory state machine">
-        <ol id="stepperList" class="stepper-list"></ol>
-      </nav>
-
-      <div id="inspectionBanner" class="inspection-banner" hidden>
-        <span id="inspectionBannerText">Inspecting completed station</span>
-        <button id="returnActiveBtn" type="button" class="btn btn-dark btn-sm">Return to Active Station →</button>
+        <footer id="stageFooter" class="stage-footer"></footer>
       </div>
 
-      <div id="dismissedAlertBar" class="dismissed-alert-bar" hidden>
-        <span id="dismissedAlertText">Active blocker on this run</span>
-        <button id="reopenAlertBtn" type="button" class="btn btn-danger btn-sm">Inspect Blocker &amp; Recover</button>
-      </div>
-
-      <main id="stageCanvas" class="stage-canvas" aria-live="polite"></main>
-
-      <footer id="stageFooter" class="stage-footer"></footer>
+      <aside id="telemetryDrawer" class="telemetry-rail" aria-label="Live orchestrator telemetry">
+        <div class="drawer-head">
+          <div>
+            <small>ORCHESTRATOR TELEMETRY</small>
+            <div style="display:flex;align-items:center;gap:8px;margin-top:4px;">
+              <h3 id="drawerRunId" style="margin:0;">No run selected</h3>
+              <span class="ctx-pill ctx-status" id="ctxStatus">READY</span>
+            </div>
+            <div id="drawerRunMeta" style="margin-top:4px;font:500 11px var(--mono);color:var(--muted);"></div>
+          </div>
+          <button id="drawerCloseBtn" type="button" class="icon-btn" title="Hide telemetry rail" aria-label="Hide telemetry rail">×</button>
+        </div>
+        <div class="drawer-section">
+          <div class="drawer-section-head">
+            <small>AGENT EXECUTIONS</small>
+            <button id="copyAgentsBtn" type="button" class="btn-copy-mini" title="Copy agent executions" aria-label="Copy agent executions">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+            </button>
+          </div>
+          <div id="drawerAgentList" class="drawer-agent-list"></div>
+        </div>
+        <div class="drawer-section drawer-log-section">
+          <div class="drawer-section-head">
+            <small>LIVE EVENT STREAM (SSE)</small>
+            <button id="copyLogsBtn" type="button" class="btn-copy-mini" title="Copy live event logs" aria-label="Copy live event logs">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+            </button>
+          </div>
+          <ul id="drawerEventList" class="drawer-event-list"></ul>
+        </div>
+      </aside>
     </div>
-
-    <aside id="telemetryDrawer" class="telemetry-drawer" aria-label="Live orchestrator telemetry" hidden>
-      <div class="drawer-head">
-        <div>
-          <small>ORCHESTRATOR TELEMETRY</small>
-          <h3 id="drawerRunId">No run selected</h3>
-        </div>
-        <button id="drawerCloseBtn" type="button" class="icon-btn" aria-label="Close telemetry drawer">×</button>
-      </div>
-      <div class="drawer-section">
-        <small>AGENT EXECUTIONS</small>
-        <div id="drawerAgentList" class="drawer-agent-list"></div>
-      </div>
-      <div class="drawer-section drawer-log-section">
-        <small>LIVE EVENT STREAM (SSE)</small>
-        <ul id="drawerEventList" class="drawer-event-list"></ul>
-      </div>
-    </aside>
 
     <div id="alertModalRoot"></div>
 
