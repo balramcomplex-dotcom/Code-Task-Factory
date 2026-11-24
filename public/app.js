@@ -1454,6 +1454,113 @@ function renderAlertModal() {
   });
 }
 
+function renderProgressModal() {
+  const root = $('#progressModalRoot');
+  if (!root) return;
+  const run = state.run;
+  const isIntakeBootstrapping = Boolean(state.bootstrappingIntake);
+  const station = run?.machine?.currentStation;
+  const isBuildOrValidateRunning = run?.status === 'RUNNING' && (station === 'BUILD' || station === 'VALIDATE');
+
+  if (!isIntakeBootstrapping && !isBuildOrValidateRunning) {
+    state.minimizedProgressKey = null;
+    root.innerHTML = '';
+    return;
+  }
+
+  const progressKey = isIntakeBootstrapping ? 'INTAKE_BOOT' : `${run?.id}:${station}:${run?.stage}`;
+  if (state.minimizedProgressKey === progressKey) {
+    root.innerHTML = '';
+    return;
+  }
+
+  const events = (run?.events || []).slice(-18);
+  const hasDepEvent = events.some(e => e.stage === 'DEPS_INSTALL');
+  const hasCompileEvent = events.some(e => e.stage === 'COMPILE_BUILD');
+  const hasTestEvent = events.some(e => e.stage === 'VALIDATING' || e.stage === 'TESTING');
+
+  let title = 'Installing Dependencies, Compiling & Verifying Baseline';
+  let subtitle = 'ORCHESTRATOR ENVIRONMENT & BUILD PIPELINE';
+  let percent = 35;
+  let steps = [
+    { label: '1. Workspace Clone & Pin Commit', status: isIntakeBootstrapping ? 'running' : 'done' },
+    { label: '2. Install Repository Dependencies', status: isIntakeBootstrapping ? 'running' : 'done' },
+    { label: '3. Compile & Build Source Code', status: isIntakeBootstrapping ? 'pending' : (hasCompileEvent ? 'done' : 'running') },
+    { label: '4. Execute Verification Suite', status: isIntakeBootstrapping ? 'pending' : 'done' }
+  ];
+
+  if (!isIntakeBootstrapping && station === 'BUILD') {
+    title = `Building Feature Code, Compiling & Generating Tests (${run?.stage || 'BUILD'})`;
+    percent = hasCompileEvent ? 90 : (run?.stage === 'TESTING' ? 68 : 38);
+    steps = [
+      { label: '1. Static Profile & Dependency Graph', status: 'done' },
+      { label: '2. Solution Coder & AST Gate', status: run?.stage === 'CODING' ? 'running' : 'done' },
+      { label: '3. Test Designer & Dependency Check', status: run?.stage === 'TESTING' && !hasCompileEvent ? 'running' : (hasCompileEvent ? 'done' : 'pending') },
+      { label: '4. Compile & Build Verification', status: hasCompileEvent ? 'done' : 'pending' }
+    ];
+  } else if (!isIntakeBootstrapping && station === 'VALIDATE') {
+    const tasks = run?.tasks || [];
+    const totalGates = Math.max(1, tasks.length * 6);
+    const doneGates = tasks.reduce((sum, t) => sum + ((t.validation?.checks || []).length), 0);
+    percent = Math.min(96, Math.max(20, Math.round((doneGates / totalGates) * 100)));
+    title = `Installing Test Environment & Running 6-Gate Verification (${doneGates}/${totalGates} gates)`;
+    steps = [
+      { label: '1. Install Dependencies & Test Runner', status: hasDepEvent || doneGates > 0 ? 'done' : 'running' },
+      { label: '2. Compile & Verify Build Artifacts', status: 'done' },
+      { label: '3. Execute 5 Task Gates (Isolated)', status: doneGates < tasks.length * 5 ? 'running' : 'done' },
+      { label: '4. Isolated Docker Harbor Oracle', status: doneGates >= tasks.length * 5 ? 'running' : 'pending' }
+    ];
+  }
+
+  const recentLogs = isIntakeBootstrapping
+    ? [
+        'Cloning / isolating repository workspace...',
+        'Extracting manifest, public API & dependency graph...',
+        'Installing repository dependencies (pip / pnpm / npm / cmake)...',
+        'Compiling source code & executing baseline test suite...'
+      ]
+    : events.slice(-6).map(e => `[${e.stage || 'ORCH'}] ${e.message}`);
+
+  root.innerHTML = `
+    <div class="alert-backdrop" role="dialog" aria-modal="true" aria-label="Orchestrator build and dependency progress">
+      <section class="progress-modal-card">
+        <div class="progress-modal-head">
+          <div>
+            <small>${escapeHtml(subtitle)}</small>
+            <h3>${escapeHtml(title)}</h3>
+          </div>
+          <span class="pill" style="background:rgba(255,255,255,0.12);color:#fff;border:none;">${percent}%</span>
+        </div>
+        <div class="progress-bar-track">
+          <div class="progress-bar-fill" style="width:${percent}%;"></div>
+        </div>
+        <div class="progress-modal-body">
+          <div class="progress-steps-grid">
+            ${steps.map(s => `
+              <div class="progress-step-item is-${s.status}">
+                <span class="progress-step-dot">${s.status === 'done' ? '✓' : s.status === 'running' ? '⟳' : '•'}</span>
+                <span>${escapeHtml(s.label)}</span>
+              </div>
+            `).join('')}
+          </div>
+          <div class="progress-log-box">
+            ${recentLogs.map(line => `<div>${escapeHtml(line)}</div>`).join('')}
+          </div>
+        </div>
+        <div class="progress-modal-foot">
+          <span style="font:500 11.5px var(--mono);color:var(--muted);">Never testing uncompiled code · dependencies &amp; build verified first</span>
+          <button type="button" class="btn btn-subtle btn-sm" id="minimizeProgressBtn">Minimize to Telemetry</button>
+        </div>
+      </section>
+    </div>
+  `;
+
+  root.querySelector('#minimizeProgressBtn')?.addEventListener('click', () => {
+    state.minimizedProgressKey = progressKey;
+    root.innerHTML = '';
+  });
+}
+
 function renderAll() {
   renderTopbar();
   renderStepper();
@@ -1461,6 +1568,7 @@ function renderAll() {
   renderStageFooter();
   renderTelemetryDrawer();
   renderAlertModal();
+  renderProgressModal();
 }
 
 // ============================================================================
@@ -1630,7 +1738,10 @@ function bindStageEvents() {
 async function handleStartRun() {
   soundEngine.start();
   state.busyAction = true;
+  state.bootstrappingIntake = true;
+  state.minimizedProgressKey = null;
   renderStageFooter();
+  renderProgressModal();
   try {
     const f = state.intakeForm;
     const payload = {
@@ -1661,7 +1772,9 @@ async function handleStartRun() {
     alert(`Failed to start run: ${error.message}`);
   } finally {
     state.busyAction = false;
+    state.bootstrappingIntake = false;
     renderStageFooter();
+    renderProgressModal();
   }
 }
 

@@ -1112,3 +1112,121 @@ button, input, select { font-family: inherit; }
   .stepper-list { grid-template-columns: repeat(7, 160px); }
   .stage-footer { flex-direction: column; align-items: stretch; }
 }
+
+
+/* ============================================================================
+   AUTO-POPUP ORCHESTRATOR DEPENDENCY & BUILD PROGRESS MODAL
+   ============================================================================ */
+.progress-modal-card {
+  width: min(680px, 94vw);
+  background: var(--card);
+  border: 1.5px solid var(--ink);
+  border-radius: 16px;
+  box-shadow: 0 24px 60px rgba(20, 20, 19, 0.24);
+  overflow: hidden;
+  animation: modalPopIn 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.progress-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 20px;
+  background: var(--ink);
+  color: #fff;
+}
+.progress-modal-head small {
+  font: 700 10px var(--mono);
+  letter-spacing: 0.1em;
+  color: var(--coral);
+  display: block;
+}
+.progress-modal-head h3 {
+  margin: 2px 0 0;
+  font: 700 16px var(--sans);
+  color: #fff;
+}
+.progress-bar-track {
+  height: 8px;
+  background: #ebe6dc;
+  overflow: hidden;
+  position: relative;
+}
+.progress-bar-fill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--coral), #00a651);
+  transition: width 0.35s ease;
+}
+.progress-modal-body {
+  padding: 18px 20px;
+}
+.progress-steps-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.progress-step-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: #faf7f0;
+  font: 600 12px var(--sans);
+}
+.progress-step-item.is-done {
+  border-color: #00a651;
+  background: rgba(0, 166, 81, 0.08);
+  color: #065f31;
+}
+.progress-step-item.is-running {
+  border-color: var(--coral);
+  background: rgba(217, 119, 87, 0.12);
+  color: var(--ink);
+}
+.progress-step-dot {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font: 700 11px var(--mono);
+  background: #e6e0d4;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.progress-step-item.is-done .progress-step-dot {
+  background: #00a651;
+  color: #fff;
+}
+.progress-step-item.is-running .progress-step-dot {
+  background: var(--coral);
+  color: #fff;
+}
+.progress-log-box {
+  background: #141413;
+  color: #e8e4da;
+  border-radius: 10px;
+  padding: 11px 14px;
+  font: 500 11.5px/1.55 var(--mono);
+  max-height: 150px;
+  overflow-y: auto;
+}
+.progress-log-box div {
+  padding: 2px 0;
+  border-bottom: 1px dashed rgba(255, 255, 255, 0.07);
+}
+.progress-log-box div:last-child {
+  border-bottom: none;
+  color: #7ee787;
+}
+.progress-modal-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 20px;
+  border-top: 1px solid var(--line);
+  background: #f5f1e8;
+}

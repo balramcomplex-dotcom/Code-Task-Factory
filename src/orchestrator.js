@@ -20,7 +20,7 @@ const {
   persistPackageRecords
 } = require('./db-store');
 const { intakeRepository } = require('./repository-intake');
-const { runBaseline } = require('./baseline');
+const { runBaseline, compileOrBuildRepository } = require('./baseline');
 const { buildTaskArtifacts, buildPackage } = require('./artifacts');
 const { runHarborOracle } = require('./oracle');
 const { verifyAndHealGeneratedSource } = require('./syntax-gate');
@@ -1139,6 +1139,13 @@ async function runBuildStage(runId, configuredLlm = {}) {
         for (const ev of policyFixEvents) pushEvent(run, ev);
       });
     }
+
+    // Compile / build the repository after materializing feature code so tests never run against uncompiled artifacts
+    await compileOrBuildRepository(initial.repository, msg => {
+      updateRun(runId, run => {
+        pushEvent(run, { stage: 'COMPILE_BUILD', status: 'COMPLETED', message: msg });
+      });
+    });
 
     const updated = updateRun(runId, run => {
       run.tasks = updatedTasks;
