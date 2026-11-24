@@ -843,7 +843,6 @@ function renderBuild(run) {
               <span class="card-kicker" style="margin:0;">SOLUTION CODER</span>
               <strong>Reference Patch / Implementation</strong>
             </div>
-            <span class="pill">Isolated Worktree</span>
           </div>
           <div class="isolation-body">
             <div class="file-chip-tray">
@@ -859,7 +858,6 @@ function renderBuild(run) {
               <span class="card-kicker" style="margin:0;">TEST DESIGNER</span>
               <strong>Independent Test Suite</strong>
             </div>
-            <span class="pill pass">Reference Hidden</span>
           </div>
           <div class="isolation-body">
             <div class="file-chip-tray">

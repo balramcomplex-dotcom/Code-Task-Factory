@@ -272,7 +272,7 @@ function computeMachineState(run) {
   } else if (currentStation === 'BUILD') {
     gates = [
       { label: 'Reference patches created', passed: buildReady, detail: buildReady ? 'Materialized' : 'Pending' },
-      { label: 'Independent tests created', passed: buildReady, detail: 'Reference hidden' }
+      { label: 'Independent tests created', passed: buildReady, detail: buildReady ? 'Materialized' : 'Pending' }
     ];
     canAdvance = !isRunning && tasks.length > 0;
     nextActionLabel = buildReady ? 'Enter Validation Lab →' : 'Build Code & Tests →';
@@ -1161,6 +1161,7 @@ async function runValidateStage(runId) {
     run.stage = 'VALIDATING';
     run.currentStation = 'VALIDATE';
     run.activeBlocker = null;
+    run.tasks = (run.tasks || []).map(t => ({ ...t, validation: { status: 'RUNNING', checks: [] } }));
     pushEvent(run, {
       stage: 'VALIDATING',
       status: 'RUNNING',
@@ -1173,12 +1174,31 @@ async function runValidateStage(runId) {
     for (const task of tasks) {
       if (isCancelled(runId)) return getRun(runId);
       const tpl = templateById.get(task.templateId || task.id);
+      const onGateComplete = (check, checksSoFar) => {
+        updateRun(runId, run => {
+          const gatesMap = Object.fromEntries(checksSoFar.map(c => [c.checkName, c.status]));
+          run.tasks = (run.tasks || []).map(t => t.id === task.id
+            ? { ...t, validation: { ...gatesMap, status: 'RUNNING', checks: checksSoFar } }
+            : t
+          );
+          pushEvent(run, {
+            stage: 'VALIDATING',
+            status: check.status === 'PASS' ? 'COMPLETED' : 'FAILED',
+            message: `${task.displayId || task.id} · ${check.checkName}: ${check.status} (${((check.durationMs || 0) / 1000).toFixed(1)}s)`
+          });
+        });
+      };
       const validation = tpl && isFixtureRepo(initial.repository)
         ? await runTaskValidation(runId, tpl, validationProfile, initial.repository)
-        : await runDynamicTaskValidation(runId, task, validationProfile, initial.repository);
+        : await runDynamicTaskValidation(runId, task, validationProfile, initial.repository, onGateComplete);
 
       validationResults.push({ task, validation });
       updateRun(runId, run => {
+        const gatesMap = Object.fromEntries(validation.checks.map(c => [c.checkName, c.status]));
+        run.tasks = (run.tasks || []).map(t => t.id === task.id
+          ? { ...t, validation: { ...gatesMap, status: validation.status, checks: validation.checks, validationRunId: validation.validationRunId } }
+          : t
+        );
         pushEvent(run, {
           stage: 'VALIDATING',
           status: validation.status === 'PASS' ? 'COMPLETED' : 'FAILED',

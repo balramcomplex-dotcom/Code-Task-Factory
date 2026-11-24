@@ -127,11 +127,16 @@ function dockerPyArgs(image, repoPath, pytestArgs) {
   return ['run', '--rm', '--network', 'none', '--cpus', '1', '--memory', '512m', '--pids-limit', '64', '-v', `${repoPath}:/workspace`, '-w', '/workspace', image, 'python', '-m', 'pytest', ...pytestArgs];
 }
 
-async function runDynamicTaskValidation(runId, task, profile, repository) {
+async function runDynamicTaskValidation(runId, task, profile, repository, onGateComplete = () => {}) {
   const timeout = profile?.timeout_seconds || 120;
   const repoPath = path.resolve(repository.path);
   const isPython = repository.language === 'python';
   const results = [];
+  const pushCheck = check => {
+    results.push(check);
+    try { onGateComplete(check, [...results]); } catch { /* non-fatal */ }
+    return check;
+  };
 
   const testFiles = [...new Set((task.testFiles || []).map(f => path.resolve(repoPath, f)).filter(f => fs.existsSync(f)))];
   const implFiles = [...new Set((task.implementationFiles || []).map(f => path.resolve(repoPath, f)).filter(f => fs.existsSync(f)))];
@@ -142,7 +147,7 @@ async function runDynamicTaskValidation(runId, task, profile, repository) {
     try {
       pyImage = await ensurePythonValidationImage(runId, repoPath);
     } catch (err) {
-      const fail = { checkName: 'baseline_integrity', command: 'docker build runner/Dockerfile.python', expectedExitCode: 0, exitCode: 1, status: 'FAIL', stdout: err.stdout || '', stderr: err.stderr || err.message, durationMs: 0 };
+      const fail = pushCheck({ checkName: 'baseline_integrity', command: 'docker build runner/Dockerfile.python', expectedExitCode: 0, exitCode: 1, status: 'FAIL', stdout: err.stdout || '', stderr: err.stderr || err.message, durationMs: 0 });
       return persistValidation(runId, task, profile, [fail]);
     }
   }
@@ -153,9 +158,9 @@ async function runDynamicTaskValidation(runId, task, profile, repository) {
   if (isPython && pyImage) {
     const ignoreArgs = relTestFiles.flatMap(f => ['--ignore', f]);
     const baseCheck = await execShellCheck('baseline_integrity', 'docker', dockerPyArgs(pyImage, repoPath, ['-x', '-q', ...ignoreArgs]), ROOT, 0, timeout);
-    results.push(baseCheck);
+    pushCheck(baseCheck);
   } else if (repository.baseline && repository.baseline.status === 'PASS') {
-    results.push({
+    pushCheck({
       checkName: 'baseline_integrity',
       command: baselineCmd,
       expectedExitCode: 0,
@@ -166,7 +171,7 @@ async function runDynamicTaskValidation(runId, task, profile, repository) {
       durationMs: repository.baseline.durationMs || 0
     });
   } else {
-    results.push(await execShellCheck('baseline_integrity', baseBin, baseArgs, repoPath, 0, timeout));
+    pushCheck(await execShellCheck('baseline_integrity', baseBin, baseArgs, repoPath, 0, timeout));
   }
 
   const runner = isPython && pyImage
@@ -175,9 +180,9 @@ async function runDynamicTaskValidation(runId, task, profile, repository) {
 
   // 2. Feature Discrimination (test suite must exist and FAIL against unmodified baseline)
   if (!testFiles.length) {
-    results.push({ checkName: 'feature_discrimination', command: 'check materialized test files', expectedExitCode: 0, exitCode: 1, status: 'FAIL', stdout: '', stderr: 'No independent test files were materialized by the Test Designer.', durationMs: 0 });
+    pushCheck({ checkName: 'feature_discrimination', command: 'check materialized test files', expectedExitCode: 0, exitCode: 1, status: 'FAIL', stdout: '', stderr: 'No independent test files were materialized by the Test Designer.', durationMs: 0 });
   } else if (!implFiles.length) {
-    results.push({ checkName: 'feature_discrimination', command: 'check materialized implementation files', expectedExitCode: 0, exitCode: 1, status: 'FAIL', stdout: '', stderr: 'No implementation files were materialized by the Solution Coder.', durationMs: 0 });
+    pushCheck({ checkName: 'feature_discrimination', command: 'check materialized implementation files', expectedExitCode: 0, exitCode: 1, status: 'FAIL', stdout: '', stderr: 'No implementation files were materialized by the Solution Coder.', durationMs: 0 });
   } else {
     // Temporarily stash implementation files to verify tests fail on baseline, then restore
     const backups = implFiles.map(file => ({ file, content: fs.readFileSync(file, 'utf8') }));
@@ -186,7 +191,7 @@ async function runDynamicTaskValidation(runId, task, profile, repository) {
         fs.writeFileSync(file, /\.py$/i.test(file) ? '# stashed baseline\n' : 'module.exports = {};\n', 'utf8');
       }
       const disc = await execShellCheck('feature_discrimination', runner.bin, runner.args, runner.cwd, 'NON_ZERO', timeout);
-      results.push(disc);
+      pushCheck(disc);
     } finally {
       for (const { file, content } of backups) fs.writeFileSync(file, content, 'utf8');
     }
@@ -194,31 +199,31 @@ async function runDynamicTaskValidation(runId, task, profile, repository) {
 
   // 3. Reference Solvability (independent tests must PASS against materialized reference solution)
   if (!testFiles.length || !implFiles.length) {
-    results.push({ checkName: 'reference_solvability', command: `${runner.bin} ${runner.args.join(' ')}`, expectedExitCode: 0, exitCode: 1, status: 'FAIL', stdout: '', stderr: 'Cannot verify reference solvability without materialized implementation and test files.', durationMs: 0 });
+    pushCheck({ checkName: 'reference_solvability', command: `${runner.bin} ${runner.args.join(' ')}`, expectedExitCode: 0, exitCode: 1, status: 'FAIL', stdout: '', stderr: 'Cannot verify reference solvability without materialized implementation and test files.', durationMs: 0 });
   } else {
     const refCheck = await execShellCheck('reference_solvability', runner.bin, runner.args, runner.cwd, 0, timeout);
-    results.push(refCheck);
+    pushCheck(refCheck);
   }
 
   // 4. Regression Safety (existing baseline test suite must still PASS with implementation in place)
   if (isPython && pyImage) {
     const ignoreArgs = relTestFiles.flatMap(f => ['--ignore', f]);
     const regCheck = await execShellCheck('regression_safety', 'docker', dockerPyArgs(pyImage, repoPath, ['-x', '-q', ...ignoreArgs]), ROOT, 0, timeout);
-    results.push(regCheck);
+    pushCheck(regCheck);
   } else {
     const regCheck = await execShellCheck('regression_safety', baseBin, baseArgs, repoPath, 0, timeout);
-    results.push(regCheck);
+    pushCheck(regCheck);
   }
 
   // 5. Mutation Sensitivity (tests must FAIL against an intentionally mutated implementation)
   if (!testFiles.length || !implFiles.length) {
-    results.push({ checkName: 'mutation_sensitivity', command: `${runner.bin} ${runner.args.join(' ')} (mutant)`, expectedExitCode: 1, exitCode: 0, status: 'FAIL', stdout: '', stderr: 'Cannot verify mutation sensitivity without materialized implementation and test files.', durationMs: 0 });
+    pushCheck({ checkName: 'mutation_sensitivity', command: `${runner.bin} ${runner.args.join(' ')} (mutant)`, expectedExitCode: 1, exitCode: 0, status: 'FAIL', stdout: '', stderr: 'Cannot verify mutation sensitivity without materialized implementation and test files.', durationMs: 0 });
   } else {
     const backups = implFiles.map(file => ({ file, content: fs.readFileSync(file, 'utf8') }));
     try {
       for (const { file, content } of backups) fs.writeFileSync(file, mutateSourceContent(content, file), 'utf8');
       const mutCheck = await execShellCheck('mutation_sensitivity', runner.bin, runner.args, runner.cwd, 'NON_ZERO', timeout);
-      results.push(mutCheck);
+      pushCheck(mutCheck);
     } finally {
       for (const { file, content } of backups) fs.writeFileSync(file, content, 'utf8');
     }

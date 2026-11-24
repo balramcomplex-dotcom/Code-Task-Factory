@@ -35,14 +35,24 @@ async function callGemini(prompt, input, config, signal) {
   const systemText = String(prompt?.system_prompt || '');
   const userText = JSON.stringify(input);
   const inputChars = systemText.length + userText.length;
+  const maxOutputTokens = Number(config.maxOutputTokens || process.env.GEMINI_MAX_OUTPUT_TOKENS || 16384);
+  const thinkingBudget = Number(config.thinkingBudget ?? process.env.GEMINI_THINKING_BUDGET ?? 2048);
+  const generationConfig = {
+    responseMimeType: 'application/json',
+    temperature: 0.1,
+    maxOutputTokens,
+    ...(selected.model.includes('2.5') && thinkingBudget >= 0 ? { thinkingConfig: { thinkingBudget } } : {})
+  };
   try {
-    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${selected.model}:generateContent?key=${encodeURIComponent(selected.apiKey)}`, { method: 'POST', headers: { 'content-type': 'application/json' }, signal: controller.signal, body: JSON.stringify({ systemInstruction: { parts: [{ text: systemText }] }, contents: [{ role: 'user', parts: [{ text: userText }] }], generationConfig: { responseMimeType: 'application/json', temperature: 0.1 } }) });
+    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${selected.model}:generateContent?key=${encodeURIComponent(selected.apiKey)}`, { method: 'POST', headers: { 'content-type': 'application/json' }, signal: controller.signal, body: JSON.stringify({ systemInstruction: { parts: [{ text: systemText }] }, contents: [{ role: 'user', parts: [{ text: userText }] }], generationConfig }) });
     if (!response.ok) {
       const errBody = await response.text().catch(() => '');
       throw new Error(`Gemini request failed with HTTP ${response.status}${errBody ? `: ${errBody.slice(0, 200)}` : ''}`);
     }
     const payload = await response.json();
-    const text = payload.candidates?.[0]?.content?.parts?.map(part => part.text || '').join('') || '';
+    const candidate = payload.candidates?.[0] || {};
+    const finishReason = candidate.finishReason || '';
+    const text = candidate.content?.parts?.map(part => part.text || '').join('') || '';
     const meta = payload.usageMetadata || {};
     const usage = {
       inputChars,
@@ -52,31 +62,47 @@ async function callGemini(prompt, input, config, signal) {
       thoughtsTokens: meta.thoughtsTokenCount ?? 0,
       totalTokens: meta.totalTokenCount ?? ((meta.promptTokenCount || 0) + (meta.candidatesTokenCount || 0) + (meta.thoughtsTokenCount || 0))
     };
-    return {
-      output: parseAgentJson(text, 'Gemini'),
-      rawText: text,
-      usage,
-      usageMetadata: meta
-    };
+    try {
+      return {
+        output: parseAgentJson(text, 'Gemini', finishReason),
+        rawText: text,
+        usage,
+        usageMetadata: { ...meta, finishReason }
+      };
+    } catch (parseErr) {
+      parseErr.rawText = text;
+      parseErr.usage = usage;
+      parseErr.usageMetadata = { ...meta, finishReason };
+      throw parseErr;
+    }
   } finally { providerControllers.delete(controller); }
 }
 
 function parseAgentJson(rawText, providerLabel, doneReason = '') {
   const trimmed = String(rawText || '').trim();
   const unwrapped = trimmed.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
-  try {
-    return JSON.parse(unwrapped);
-  } catch {
-    const first = unwrapped.indexOf('{');
-    const last = unwrapped.lastIndexOf('}');
-    if (first >= 0 && last > first) {
-      try { return JSON.parse(unwrapped.slice(first, last + 1)); } catch { /* fall through */ }
-    }
-    if (doneReason === 'length') {
-      throw new Error(`${providerLabel} output was truncated at token limit before closing JSON (${unwrapped.slice(0, 120)}…)`);
-    }
-    throw new Error(`${providerLabel} returned non-JSON agent output (${unwrapped.slice(0, 120)}…)`);
+  const tryParse = candidate => {
+    try { return JSON.parse(candidate); } catch { /* next */ }
+    // Repair common invalid backslash escapes inside code strings (e.g. \s, \d, \w, \p, \')
+    try {
+      const repaired = candidate
+        .replace(/,\s*([}\]])/g, '$1')
+        .replace(/\\(?!["\\/bfnrtu])/g, '\\\\');
+      return JSON.parse(repaired);
+    } catch { return null; }
+  };
+  const direct = tryParse(unwrapped);
+  if (direct !== null) return direct;
+  const first = unwrapped.indexOf('{');
+  const last = unwrapped.lastIndexOf('}');
+  if (first >= 0 && last > first) {
+    const sliced = tryParse(unwrapped.slice(first, last + 1));
+    if (sliced !== null) return sliced;
   }
+  if (doneReason === 'length' || doneReason === 'MAX_TOKENS') {
+    throw new Error(`${providerLabel} output was truncated at token limit (${doneReason}) before closing JSON (${unwrapped.slice(0, 120)}…)`);
+  }
+  throw new Error(`${providerLabel} returned non-JSON agent output (${unwrapped.slice(0, 120)}…)`);
 }
 
 async function callOllama(prompt, input, config, signal) {
@@ -160,7 +186,7 @@ async function runAgent(agent, prompt, input, outputFactory, llmConfig, progress
     const runnerRule = input.testRunner ? ` Use ${input.testRunner} syntax matching the repository test suite.` : '';
     const depsRule = isJs && Array.isArray(input.installedDependencies) ? ` Compute exact relative require() paths from your test file path to files in fileList. NEVER import third-party packages outside installedDependencies: [${input.installedDependencies.join(', ')}].` : '';
     const pyRule = isPy ? ' CRITICAL FOR PYTHON: Write pytest tests in the EXACT path given by specification.testFile. Import ONLY the exact symbols listed in specification.exportedSymbols from specification.targetModule (e.g. if targetModule is "src/click/forge_x.py", import from "click.forge_x"). Call the functions directly matching their exact signatures and return types in specification.exportedSymbols (only use CliRunner if the spec explicitly defines a Click CLI command).' : '';
-    const newTestRule = ' Create a NEW dedicated test file (do NOT overwrite existing test files) that tests the new feature requirements independently.';
+    const newTestRule = ' Create a NEW dedicated, concise test file (under 120 lines, do NOT overwrite existing test files) that tests the new feature requirements independently.';
     const repairRule = input.repairFeedback ? ` Previous validation failed with: ${input.repairFeedback}. Fix this exact issue.` : '';
     prompt = { ...prompt, system_prompt: `${prompt.system_prompt} Return JSON with a files array. Every item must be {path,content}; content must be complete, syntactically valid test code.${newTestRule}${pyRule}${modRule}${runnerRule}${depsRule}${repairRule}` };
   }
@@ -218,9 +244,9 @@ async function runAgent(agent, prompt, input, outputFactory, llmConfig, progress
         stage: agent.stage,
         durationMs: Date.now() - started,
         status: 'FAILED',
-        usage: { inputChars: systemText.length + userText.length, outputChars: 0, promptTokens: Math.ceil((systemText.length + userText.length) / 4), outputTokens: 0, thoughtsTokens: 0, totalTokens: Math.ceil((systemText.length + userText.length) / 4) },
+        usage: error.usage || { inputChars: systemText.length + userText.length, outputChars: (error.rawText || '').length, promptTokens: Math.ceil((systemText.length + userText.length) / 4), outputTokens: 0, thoughtsTokens: 0, totalTokens: Math.ceil((systemText.length + userText.length) / 4) },
         request: { systemPrompt: systemText, userInput: input },
-        response: {},
+        response: { rawText: error.rawText || null, usageMetadata: error.usageMetadata || null },
         error: error.message
       });
     }
