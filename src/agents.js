@@ -1,7 +1,10 @@
 const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
 require('dotenv').config();
 const { loadAgentDefinitions, loadActivePrompts } = require('./db-store');
 const { normalizeProposals } = require('./discovery');
+const { recordLlmExchange } = require('./llm-tracker');
 const providerControllers = new Set();
 function providerController(signal) { const controller = new AbortController(); providerControllers.add(controller); if (signal) signal.addEventListener('abort', () => controller.abort(), { once: true }); return controller; }
 function abortProviderRequests() { for (const controller of providerControllers) controller.abort(); }
@@ -29,11 +32,32 @@ function model(config = {}) { return normalizeConfig(config).model; }
 async function callGemini(prompt, input, config, signal) {
   const selected = normalizeConfig(config);
   const controller = providerController(signal);
+  const systemText = String(prompt?.system_prompt || '');
+  const userText = JSON.stringify(input);
+  const inputChars = systemText.length + userText.length;
   try {
-    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${selected.model}:generateContent?key=${encodeURIComponent(selected.apiKey)}`, { method: 'POST', headers: { 'content-type': 'application/json' }, signal: controller.signal, body: JSON.stringify({ systemInstruction: { parts: [{ text: prompt.system_prompt }] }, contents: [{ role: 'user', parts: [{ text: JSON.stringify(input) }] }], generationConfig: { responseMimeType: 'application/json', temperature: 0.1 } }) });
-    if (!response.ok) throw new Error(`Gemini request failed with HTTP ${response.status}`);
-    const payload = await response.json(); const text = payload.candidates?.[0]?.content?.parts?.map(part => part.text || '').join('') || '';
-    try { return JSON.parse(text); } catch { throw new Error('Gemini returned non-JSON agent output'); }
+    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${selected.model}:generateContent?key=${encodeURIComponent(selected.apiKey)}`, { method: 'POST', headers: { 'content-type': 'application/json' }, signal: controller.signal, body: JSON.stringify({ systemInstruction: { parts: [{ text: systemText }] }, contents: [{ role: 'user', parts: [{ text: userText }] }], generationConfig: { responseMimeType: 'application/json', temperature: 0.1 } }) });
+    if (!response.ok) {
+      const errBody = await response.text().catch(() => '');
+      throw new Error(`Gemini request failed with HTTP ${response.status}${errBody ? `: ${errBody.slice(0, 200)}` : ''}`);
+    }
+    const payload = await response.json();
+    const text = payload.candidates?.[0]?.content?.parts?.map(part => part.text || '').join('') || '';
+    const meta = payload.usageMetadata || {};
+    const usage = {
+      inputChars,
+      outputChars: text.length,
+      promptTokens: meta.promptTokenCount ?? Math.ceil(inputChars / 4),
+      outputTokens: meta.candidatesTokenCount ?? Math.ceil(text.length / 4),
+      thoughtsTokens: meta.thoughtsTokenCount ?? 0,
+      totalTokens: meta.totalTokenCount ?? ((meta.promptTokenCount || 0) + (meta.candidatesTokenCount || 0) + (meta.thoughtsTokenCount || 0))
+    };
+    return {
+      output: parseAgentJson(text, 'Gemini'),
+      rawText: text,
+      usage,
+      usageMetadata: meta
+    };
   } finally { providerControllers.delete(controller); }
 }
 
@@ -90,11 +114,25 @@ async function callOllama(prompt, input, config, signal) {
   if (!response.ok) throw new Error(`Ollama request failed with HTTP ${response.status}`);
   const payload = await response.json();
   const text = payload.message?.content || '';
-  return parseAgentJson(text, 'Ollama', payload.done_reason);
+  const inputChars = String(prompt?.system_prompt || '').length + JSON.stringify(input).length;
+  const usage = {
+    inputChars,
+    outputChars: text.length,
+    promptTokens: payload.prompt_eval_count ?? Math.ceil(inputChars / 4),
+    outputTokens: payload.eval_count ?? Math.ceil(text.length / 4),
+    thoughtsTokens: 0,
+    totalTokens: (payload.prompt_eval_count || 0) + (payload.eval_count || 0)
+  };
+  return {
+    output: parseAgentJson(text, 'Ollama', payload.done_reason),
+    rawText: text,
+    usage,
+    usageMetadata: { prompt_eval_count: payload.prompt_eval_count, eval_count: payload.eval_count, done_reason: payload.done_reason }
+  };
 }
 
-function contract(agent, prompt, input, output, executionMode = 'local-contract', selectedModel = 'local-deterministic', durationMs = 0) {
-  return { agentId: agent.id, name: agent.name, stage: agent.stage, promptId: prompt?.prompt_id, promptVersion: prompt?.version, status: 'COMPLETED', executionMode, model: selectedModel, input, output, durationMs, traceId: `trace-${crypto.randomUUID().slice(0, 8)}` };
+function contract(agent, prompt, input, output, executionMode = 'local-contract', selectedModel = 'local-deterministic', durationMs = 0, usage = null) {
+  return { agentId: agent.id, name: agent.name, stage: agent.stage, promptId: prompt?.prompt_id, promptVersion: prompt?.version, status: 'COMPLETED', executionMode, model: selectedModel, input, output, durationMs, usage, traceId: `trace-${crypto.randomUUID().slice(0, 8)}` };
 }
 
 async function runAgent(agent, prompt, input, outputFactory, llmConfig, progress = () => {}, signal) {
@@ -131,13 +169,61 @@ async function runAgent(agent, prompt, input, outputFactory, llmConfig, progress
   progress({ stage: agent.stage, agentId: agent.id, agentName: agent.name, status: 'RUNNING', message: `${agent.name} started via ${selectedProvider}` });
   try {
     let result;
-    if (selectedProvider === 'gemini-generate-content') result = contract(agent, prompt, input, await callGemini(prompt, input, llmConfig, signal), selectedProvider, model(llmConfig), Date.now() - started);
-    else if (selectedProvider === 'ollama-chat') result = contract(agent, prompt, input, await callOllama(prompt, input, llmConfig, signal), selectedProvider, model(llmConfig), Date.now() - started);
-    else result = contract(agent, prompt, input, outputFactory(), 'local-contract', 'local-deterministic', Date.now() - started);
+    let rawText = null;
+    let usageMetadata = null;
+    if (selectedProvider === 'gemini-generate-content') {
+      const res = await callGemini(prompt, input, llmConfig, signal);
+      rawText = res.rawText;
+      usageMetadata = res.usageMetadata;
+      result = contract(agent, prompt, input, res.output, selectedProvider, model(llmConfig), Date.now() - started, res.usage);
+    } else if (selectedProvider === 'ollama-chat') {
+      const res = await callOllama(prompt, input, llmConfig, signal);
+      rawText = res.rawText;
+      usageMetadata = res.usageMetadata;
+      result = contract(agent, prompt, input, res.output, selectedProvider, model(llmConfig), Date.now() - started, res.usage);
+    } else {
+      result = contract(agent, prompt, input, outputFactory(), 'local-contract', 'local-deterministic', Date.now() - started, null);
+    }
     if (signal?.aborted) throw new Error('Execution cancelled by operator');
-    progress({ stage: agent.stage, agentId: agent.id, agentName: agent.name, status: 'COMPLETED', message: `${agent.name} completed in ${result.durationMs}ms`, durationMs: result.durationMs });
+    if (selectedProvider !== 'local-contract') {
+      const trace = recordLlmExchange({
+        traceId: result.traceId,
+        provider: selectedProvider,
+        model: result.model,
+        agentId: agent.id,
+        agentName: agent.name,
+        stage: agent.stage,
+        durationMs: result.durationMs,
+        status: 'COMPLETED',
+        usage: result.usage,
+        request: { systemPrompt: prompt?.system_prompt || '', userInput: input },
+        response: { rawText, parsedJson: result.output, usageMetadata }
+      });
+      result.traceFile = trace.traceFile;
+    }
+    const tokenSuffix = result.usage
+      ? ` · tokens: in=${result.usage.promptTokens} out=${result.usage.outputTokens}${result.usage.thoughtsTokens ? ` think=${result.usage.thoughtsTokens}` : ''} total=${result.usage.totalTokens}`
+      : '';
+    progress({ stage: agent.stage, agentId: agent.id, agentName: agent.name, status: 'COMPLETED', message: `${agent.name} completed in ${result.durationMs}ms${tokenSuffix}`, durationMs: result.durationMs, usage: result.usage, traceFile: result.traceFile });
     return result;
   } catch (error) {
+    if (selectedProvider !== 'local-contract') {
+      const systemText = String(prompt?.system_prompt || '');
+      const userText = JSON.stringify(input || {});
+      recordLlmExchange({
+        provider: selectedProvider,
+        model: model(llmConfig),
+        agentId: agent.id,
+        agentName: agent.name,
+        stage: agent.stage,
+        durationMs: Date.now() - started,
+        status: 'FAILED',
+        usage: { inputChars: systemText.length + userText.length, outputChars: 0, promptTokens: Math.ceil((systemText.length + userText.length) / 4), outputTokens: 0, thoughtsTokens: 0, totalTokens: Math.ceil((systemText.length + userText.length) / 4) },
+        request: { systemPrompt: systemText, userInput: input },
+        response: {},
+        error: error.message
+      });
+    }
     progress({ stage: agent.stage, agentId: agent.id, agentName: agent.name, status: 'FAILED', message: `${agent.name} failed: ${error.message}` });
     throw error;
   }
@@ -190,9 +276,6 @@ async function runSpecificationPipeline(repo, tasks, llmConfig = {}, progress = 
   }
   return { agents: specifications, specifications, provider: provider(llmConfig), model: model(llmConfig) };
 }
-
-const fs = require('node:fs');
-const path = require('node:path');
 
 function summarizeSourceFile(rawContent, filePath) {
   if (rawContent.length <= 1800) return rawContent;
@@ -433,10 +516,24 @@ async function diagnoseBlocker(blocker, repository = {}, llmConfig = {}) {
     allowedActions: blocker.allowedActions,
     logsTail: String(blocker.logs || '').slice(-2200)
   };
+  const started = Date.now();
   try {
-    const raw = resolvedProvider === 'gemini-generate-content'
+    const res = resolvedProvider === 'gemini-generate-content'
       ? await callGemini(prompt, input, selected)
       : await callOllama(prompt, input, selected);
+    recordLlmExchange({
+      provider: resolvedProvider,
+      model: selected.model,
+      agentId: 'diagnostic-advisor',
+      agentName: 'Diagnostic Advisor',
+      stage: blocker.station || 'DIAGNOSE',
+      durationMs: Date.now() - started,
+      status: 'COMPLETED',
+      usage: res.usage,
+      request: { systemPrompt: prompt.system_prompt, userInput: input },
+      response: { rawText: res.rawText, parsedJson: res.output, usageMetadata: res.usageMetadata }
+    });
+    const raw = res.output;
     const steps = Array.isArray(raw?.steps) && raw.steps.length ? raw.steps.map(String) : fallbackDiagnosis(blocker).steps;
     return {
       provider: `${resolvedProvider} (${selected.model})`,

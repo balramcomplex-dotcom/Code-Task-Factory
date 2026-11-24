@@ -5,6 +5,7 @@ const { spawn } = require('node:child_process');
 const factory = require('./src/factory');
 const orchestrator = require('./src/orchestrator');
 const { providerStatus } = require('./src/agents');
+const { summarizeLlmUsage, readTraceById } = require('./src/llm-tracker');
 
 const PORT = Number(process.env.PORT || 4173);
 const ROOT = __dirname;
@@ -206,6 +207,19 @@ async function route(req, res) {
     if (action === 'artifacts') return json(res, 200, task.artifacts || []);
     if (action === 'retry' && req.method === 'POST') return json(res, 200, await factory.retryTask(taskId));
     return json(res, 200, task);
+  }
+
+  if (url.pathname === '/api/v1/llm-usage' && req.method === 'GET') {
+    const limit = Number(url.searchParams.get('limit') || 50);
+    const providerFilter = url.searchParams.get('provider') || null;
+    return json(res, 200, summarizeLlmUsage({ limit, provider: providerFilter }));
+  }
+
+  const traceRoute = url.pathname.match(/^\/api\/v1\/llm-usage\/([^/]+)$/);
+  if (traceRoute && req.method === 'GET') {
+    const trace = readTraceById(decodeURIComponent(traceRoute[1]));
+    if (!trace) return json(res, 404, { error: 'LLM trace not found' });
+    return json(res, 200, trace);
   }
 
   if (req.method === 'GET') {
