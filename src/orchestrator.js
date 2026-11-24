@@ -366,7 +366,7 @@ function normalizeToCommonJs(code) {
   return out;
 }
 
-function applyPolicySyntaxFixes(code, { cjs = false } = {}) {
+function applyPolicySyntaxFixes(code, { cjs = false, testRunner = 'node:test', isTestFile = false } = {}) {
   let content = String(code || '');
   const appliedFixes = [];
 
@@ -375,6 +375,20 @@ function applyPolicySyntaxFixes(code, { cjs = false } = {}) {
     if (converted !== content) {
       content = converted;
       appliedFixes.push('normalized ESM import/export to CommonJS');
+    }
+  }
+
+  // Policy Fixer: fix literal `node:test(...)` label typo and inject missing `node:test` imports
+  if (isTestFile && testRunner === 'node:test') {
+    if (/\bnode:test\s*\(/.test(content)) {
+      content = content.replace(/\bnode:test\s*\(/g, 'test(');
+      appliedFixes.push('replaced invalid node:test(...) label call with test(...)');
+    }
+    const usesNodeTestFns = /\b(test|describe|it)\s*\(/.test(content);
+    const importsNodeTest = /require\s*\(\s*['"]node:test['"]\s*\)/.test(content);
+    if (usesNodeTestFns && !importsNodeTest) {
+      content = `const { test, describe, it, beforeEach, afterEach } = require('node:test');\n${content}`;
+      appliedFixes.push("injected missing require('node:test') imports");
     }
   }
 
@@ -393,9 +407,24 @@ function applyPolicySyntaxFixes(code, { cjs = false } = {}) {
   return { content, appliedFixes };
 }
 
-function materializeAgentOutput(run, output, { protectPaths = new Set(), onPolicyFix = null } = {}) {
+function detectRepoTestRunner(repoPath) {
+  const pkgPath = path.join(repoPath, 'package.json');
+  if (!fs.existsSync(pkgPath)) return 'node:test';
+  try {
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    const deps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
+    const script = String(pkg.scripts?.test || '');
+    if (deps.jest || script.includes('jest')) return 'jest';
+    if (deps.vitest || script.includes('vitest')) return 'vitest';
+    if (deps.mocha || script.includes('mocha')) return 'mocha';
+  } catch { /* default */ }
+  return 'node:test';
+}
+
+function materializeAgentOutput(run, output, { protectPaths = new Set(), onPolicyFix = null, isTestBatch = false } = {}) {
   const root = path.resolve(run.repository.path);
   const cjs = isCommonJsRepo(root);
+  const testRunner = detectRepoTestRunner(root);
   const files = extractFileEntries(output);
   const written = [];
   for (const file of files) {
@@ -411,8 +440,9 @@ function materializeAgentOutput(run, output, { protectPaths = new Set(), onPolic
     }
     fs.mkdirSync(path.dirname(target), { recursive: true });
     let content = file.content;
+    const isTestFile = isTestBatch || /(\.test|\.spec)\.(js|cjs)$/i.test(target);
     if (/\.(js|cjs)$/.test(target)) {
-      const fixed = applyPolicySyntaxFixes(content, { cjs });
+      const fixed = applyPolicySyntaxFixes(content, { cjs, testRunner, isTestFile });
       content = fixed.content;
       if (fixed.appliedFixes.length && typeof onPolicyFix === 'function') {
         onPolicyFix(path.relative(root, target), fixed.appliedFixes);
@@ -919,11 +949,12 @@ async function runBuildStage(runId, configuredLlm = {}) {
     const templates = await loadTaskTemplates();
     const templateById = new Map(templates.map(t => [t.id, t]));
 
-    // Remove stale generated test files from prior repair attempts (never touching original baseline tests)
+    // Remove stale generated test files from prior repair attempts (never touching original baseline tests or non-test files like package.json)
     const originalTests = new Set(initial.repository.tests || []);
     const root = path.resolve(initial.repository.path);
     for (const prevTest of [...new Set(tasks.flatMap(t => t.testFiles || []))]) {
       if (originalTests.has(prevTest)) continue;
+      if (!/(\.test|\.spec)\.(js|cjs|mjs|ts|py)$/i.test(prevTest)) continue;
       const target = path.resolve(root, prevTest);
       if (target.startsWith(`${root}${path.sep}`) && fs.existsSync(target)) {
         try { fs.unlinkSync(target); } catch { /* ignore */ }
@@ -940,7 +971,7 @@ async function runBuildStage(runId, configuredLlm = {}) {
     };
 
     const writtenImpl = materializeAgentOutput(initial, result.coding?.output, { onPolicyFix });
-    const writtenTests = materializeAgentOutput(initial, result.testing?.output, { protectPaths: originalTests, onPolicyFix });
+    const writtenTests = materializeAgentOutput(initial, result.testing?.output, { protectPaths: originalTests, onPolicyFix, isTestBatch: true });
     if (policyFixEvents.length) {
       updateRun(runId, run => {
         for (const ev of policyFixEvents) pushEvent(run, ev);
@@ -1506,7 +1537,7 @@ async function diagnoseActiveBlocker(runId, { force = false } = {}) {
   const run = getRun(runId);
   if (!run) throw new Error('Run not found');
   const blocker = run.activeBlocker;
-  if (!blocker) throw new Error('No active blocker on this run');
+  if (!blocker) return run;
   if (blocker.diagnosis && !force) return run;
 
   const diagnosis = await diagnoseBlocker(blocker, run.repository || {}, run.llm || {});

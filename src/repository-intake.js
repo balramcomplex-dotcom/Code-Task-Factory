@@ -11,6 +11,15 @@ const ROOT = path.join(__dirname, '..');
 async function command(file, args, cwd) { const result = await exec(file, args, { cwd, maxBuffer: 2 * 1024 * 1024 }); return result.stdout.trim(); }
 function filesIn(root) { const found = []; const walk = dir => { for (const name of fs.readdirSync(dir)) { if (['.git', 'node_modules', 'data'].includes(name)) continue; const full = path.join(dir, name); if (fs.statSync(full).isDirectory()) walk(full); else found.push(path.relative(root, full)); } }; walk(root); return found; }
 
+function detectEcosystem(root) {
+  const has = name => fs.existsSync(path.join(root, name));
+  if (has('package.json')) return { language: 'javascript', testCommands: ['npm test'] };
+  if (has('pytest.ini') || has('pyproject.toml') || has('setup.py') || has('setup.cfg') || has('requirements.txt')) {
+    return { language: 'python', testCommands: ['python -m pytest -x -q'] };
+  }
+  return { language: 'unknown', testCommands: [] };
+}
+
 async function intakeRepository(input = {}, runId) {
   const sourceUrl = input.repository_url || null;
   const ref = input.ref || 'main';
@@ -18,7 +27,7 @@ async function intakeRepository(input = {}, runId) {
   const requestedPath = input.local_path ? path.resolve(input.local_path) : fixturePath;
   let localPath = requestedPath;
   if (sourceUrl && !sourceUrl.startsWith('local://')) {
-    const cloneRoot = path.join(ROOT, 'data', 'repositories', runId);
+    const cloneRoot = path.join(ROOT, 'data', 'workspaces', runId);
     fs.mkdirSync(path.dirname(cloneRoot), { recursive: true });
     await command('git', ['clone', '--depth', '1', '--branch', ref, sourceUrl, cloneRoot], ROOT);
     localPath = cloneRoot;
@@ -41,9 +50,9 @@ async function intakeRepository(input = {}, runId) {
   let commit = `local-${crypto.createHash('sha256').update(requestedPath).digest('hex').slice(0, 12)}`;
   try { commit = await command('git', ['rev-parse', 'HEAD'], sourceUrl ? localPath : requestedPath); } catch { /* local checkout may not have commits yet */ }
   const files = filesIn(localPath);
-  const packageJson = path.join(localPath, 'package.json');
-  const language = fs.existsSync(packageJson) ? 'javascript' : 'unknown';
-  const testCommands = fs.existsSync(packageJson) ? ['npm test'] : [];
+  const eco = detectEcosystem(localPath);
+  const language = eco.language;
+  const testCommands = eco.testCommands;
   const repositoryId = 'repo-' + crypto.createHash('sha256').update(requestedPath).digest('hex').slice(0, 12);
   const displayName = path.basename(requestedPath);
   await query('INSERT INTO repositories(repository_id, name, source_url, local_path) VALUES($1,$2,$3,$4) ON CONFLICT (repository_id) DO UPDATE SET source_url=EXCLUDED.source_url, local_path=EXCLUDED.local_path', [repositoryId, displayName, sourceUrl, requestedPath]);

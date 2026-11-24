@@ -37,6 +37,24 @@ async function callGemini(prompt, input, config, signal) {
   } finally { providerControllers.delete(controller); }
 }
 
+function parseAgentJson(rawText, providerLabel, doneReason = '') {
+  const trimmed = String(rawText || '').trim();
+  const unwrapped = trimmed.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+  try {
+    return JSON.parse(unwrapped);
+  } catch {
+    const first = unwrapped.indexOf('{');
+    const last = unwrapped.lastIndexOf('}');
+    if (first >= 0 && last > first) {
+      try { return JSON.parse(unwrapped.slice(first, last + 1)); } catch { /* fall through */ }
+    }
+    if (doneReason === 'length') {
+      throw new Error(`${providerLabel} output was truncated at token limit before closing JSON (${unwrapped.slice(0, 120)}…)`);
+    }
+    throw new Error(`${providerLabel} returned non-JSON agent output (${unwrapped.slice(0, 120)}…)`);
+  }
+}
+
 async function callOllama(prompt, input, config, signal) {
   const selected = normalizeConfig(config);
   const timeoutMs = Number(process.env.OLLAMA_TIMEOUT_MS || 180000);
@@ -53,7 +71,7 @@ async function callOllama(prompt, input, config, signal) {
         model: selected.model,
         stream: false,
         format: 'json',
-        options: { temperature: 0.1, num_predict: 2048 },
+        options: { temperature: 0.1, num_predict: 4096 },
         messages: [
           { role: 'system', content: prompt.system_prompt },
           { role: 'user', content: JSON.stringify(input) }
@@ -71,7 +89,7 @@ async function callOllama(prompt, input, config, signal) {
   if (!response.ok) throw new Error(`Ollama request failed with HTTP ${response.status}`);
   const payload = await response.json();
   const text = payload.message?.content || '';
-  try { return JSON.parse(text); } catch { throw new Error(`Ollama returned non-JSON agent output (${text.slice(0, 120)}…)`); }
+  return parseAgentJson(text, 'Ollama', payload.done_reason);
 }
 
 function contract(agent, prompt, input, output, executionMode = 'local-contract', selectedModel = 'local-deterministic', durationMs = 0) {

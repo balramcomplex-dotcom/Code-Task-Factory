@@ -1,0 +1,9 @@
+FROM python:3.12-slim
+RUN useradd --create-home --shell /bin/bash forge
+WORKDIR /workspace
+COPY . /workspace
+RUN pip install --no-cache-dir pytest || true
+RUN chown -R forge:forge /workspace
+USER forge
+ENV PYTHONDONTWRITEBYTECODE=1
+CMD ["python", "-m", "pytest", "-x", "-q"]

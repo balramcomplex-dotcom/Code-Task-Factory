@@ -119,6 +119,22 @@ async function route(req, res) {
     return json(res, 202, await orchestrator.recover(resumeMatch[1], 'RESTART_FROM_STAGE', { station, llm: input.llm }));
   }
 
+  const fileMatch = url.pathname.match(/^\/api\/v1\/factory-runs\/([^/]+)\/file$/);
+  if (req.method === 'GET' && fileMatch) {
+    const run = orchestrator.getRun(fileMatch[1]);
+    if (!run || !run.repository?.path) return json(res, 404, { error: 'Run workspace not found' });
+    const rel = String(url.searchParams.get('path') || '').replace(/^\/+/, '');
+    const root = path.resolve(run.repository.path);
+    const target = path.resolve(root, rel);
+    if (!rel || !(target === root || target.startsWith(`${root}${path.sep}`))) {
+      return json(res, 403, { error: 'Path outside run workspace' });
+    }
+    if (!fs.existsSync(target) || !fs.statSync(target).isFile()) {
+      return json(res, 404, { error: 'File not found in run workspace' });
+    }
+    return json(res, 200, { path: rel, content: fs.readFileSync(target, 'utf8') });
+  }
+
   const match = url.pathname.match(/^\/api\/v1\/factory-runs\/([^/]+)(?:\/(events|tasks|agents|export|cancel|artifacts))?$/);
   if (match) {
     const [, id, action] = match;

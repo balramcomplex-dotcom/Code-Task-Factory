@@ -166,6 +166,9 @@ const state = {
   executionMode: 'auto_pilot',
   selectedTaskId: null,
   selectedGateCell: null,
+  selectedImplFile: null,
+  selectedTestFile: null,
+  fileContentCache: new Map(),
   artifactsCache: new Map(),
   providerStatus: null,
   busyAction: false,
@@ -712,6 +715,38 @@ function taskLiveActivity(run, task, stationId) {
   return null;
 }
 
+function extractFileContentFromArtifact(artifact, filePath) {
+  if (!artifact?.content || !filePath) return null;
+  try {
+    const parsed = JSON.parse(artifact.content);
+    const list = Array.isArray(parsed?.files) ? parsed.files : [];
+    const match = list.find(f => f && (f.path === filePath || String(f.path || '').endsWith(`/${filePath}`)));
+    if (match && typeof match.content === 'string') return match.content;
+  } catch { /* non-JSON artifact */ }
+  return null;
+}
+
+function langForFile(filePath, fallback = 'js') {
+  const ext = String(filePath || '').split('.').pop()?.toLowerCase();
+  if (['js', 'cjs', 'mjs', 'ts', 'py', 'yml', 'yaml', 'json', 'sh', 'md', 'rst', 'patch', 'diff'].includes(ext)) return ext;
+  return fallback;
+}
+
+async function fetchWorkspaceFile(runId, filePath) {
+  const key = `${runId}:${filePath}`;
+  if (state.fileContentCache.has(key)) return state.fileContentCache.get(key);
+  try {
+    const res = await api(`/api/v1/factory-runs/${encodeURIComponent(runId)}/file?path=${encodeURIComponent(filePath)}`);
+    state.fileContentCache.set(key, res.content || '');
+    renderStageCanvas();
+    return res.content;
+  } catch {
+    state.fileContentCache.set(key, `// Unable to load ${filePath} from workspace`);
+    renderStageCanvas();
+    return null;
+  }
+}
+
 function renderBuild(run) {
   const tasks = run.tasks || [];
   const selected = tasks.find(t => t.id === state.selectedTaskId) || tasks[0];
@@ -723,6 +758,46 @@ function renderBuild(run) {
   const taskArts = artifacts.filter(a => a.taskId === selected?.id);
   const patchArt = taskArts.find(a => a.kind === 'reference-patch' || a.kind === 'reference-solution');
   const testArt = taskArts.find(a => a.kind === 'test-suite');
+
+  const implFiles = [...new Set(selected?.implementationFiles || [])];
+  const testFiles = [...new Set(selected?.testFiles || [])];
+
+  const activeImplFile = implFiles.includes(state.selectedImplFile) ? state.selectedImplFile : (implFiles[0] || null);
+  const activeTestFile = testFiles.includes(state.selectedTestFile) ? state.selectedTestFile : (testFiles[0] || null);
+
+  let implCode = patchArt?.content || 'Reference patch will appear here once Build completes.';
+  let implLabel = patchArt?.kind === 'reference-patch' ? 'diff' : 'js';
+  let implLang = patchArt?.kind === 'reference-patch' ? 'diff' : 'js';
+  if (activeImplFile) {
+    const fromArt = extractFileContentFromArtifact(patchArt, activeImplFile);
+    const cached = state.fileContentCache.get(`${run.id}:${activeImplFile}`);
+    if (fromArt !== null) {
+      implCode = fromArt;
+      implLabel = activeImplFile;
+      implLang = langForFile(activeImplFile, 'js');
+    } else if (cached !== undefined) {
+      implCode = cached;
+      implLabel = activeImplFile;
+      implLang = langForFile(activeImplFile, 'js');
+    }
+  }
+
+  let testCode = testArt?.content || 'Independent test suite will appear here once Build completes.';
+  let testLabel = 'js';
+  let testLang = 'js';
+  if (activeTestFile) {
+    const fromArt = extractFileContentFromArtifact(testArt, activeTestFile);
+    const cached = state.fileContentCache.get(`${run.id}:${activeTestFile}`);
+    if (fromArt !== null) {
+      testCode = fromArt;
+      testLabel = activeTestFile;
+      testLang = langForFile(activeTestFile, 'js');
+    } else if (cached !== undefined) {
+      testCode = cached;
+      testLabel = activeTestFile;
+      testLang = langForFile(activeTestFile, 'js');
+    }
+  }
 
   return `
     <div class="stage-header">
@@ -765,10 +840,10 @@ function renderBuild(run) {
             <span class="pill">Isolated Worktree</span>
           </div>
           <div class="isolation-body">
-            <div class="policy-pills" style="margin-top:0;">
-              ${(selected?.implementationFiles || []).map(f => `<span class="pill">${escapeHtml(f)}</span>`).join('') || '<span class="pill">Pending build</span>'}
+            <div class="file-chip-tray">
+              ${implFiles.map(f => `<button type="button" class="pill file-chip${activeImplFile === f ? ' active' : ''}" data-build-pane="impl" data-file-path="${escapeHtml(f)}">${escapeHtml(f)}</button>`).join('') || '<span class="pill">Pending build</span>'}
             </div>
-            ${renderCodeEditor(patchArt?.content || 'Reference patch will appear here once Build completes.', { lang: patchArt?.kind === 'reference-patch' ? 'diff' : 'js', label: patchArt?.kind === 'reference-patch' ? 'diff' : 'js' })}
+            ${renderCodeEditor(implCode, { lang: implLang, label: implLabel })}
           </div>
         </section>
 
@@ -781,10 +856,10 @@ function renderBuild(run) {
             <span class="pill pass">Reference Hidden</span>
           </div>
           <div class="isolation-body">
-            <div class="policy-pills" style="margin-top:0;">
-              ${(selected?.testFiles || []).map(f => `<span class="pill">${escapeHtml(f)}</span>`).join('') || '<span class="pill">Pending tests</span>'}
+            <div class="file-chip-tray">
+              ${testFiles.map(f => `<button type="button" class="pill file-chip${activeTestFile === f ? ' active' : ''}" data-build-pane="test" data-file-path="${escapeHtml(f)}">${escapeHtml(f)}</button>`).join('') || '<span class="pill">Pending tests</span>'}
             </div>
-            ${renderCodeEditor(testArt?.content || 'Independent test suite will appear here once Build completes.', { lang: 'js', label: 'js' })}
+            ${renderCodeEditor(testCode, { lang: testLang, label: testLabel })}
           </div>
         </section>
       </div>
@@ -910,6 +985,168 @@ function renderPackage(run) {
   `;
 }
 
+function buildMarkdownReport(run) {
+  const repo = run.repository || {};
+  const tasks = run.tasks || [];
+  const accepted = tasks.filter(t => t.status === 'ACCEPTED' || t.status === 'VALIDATED').length;
+  const totalChecks = tasks.reduce((s, t) => s + (t.validation?.checks?.length || 0), 0);
+  const passedChecks = tasks.reduce((s, t) => s + (t.validation?.checks || []).filter(c => c.status === 'PASS').length, 0);
+  const policyFixes = (run.events || []).filter(e => e.stage === 'POLICY_FIXER');
+
+  const lines = [
+    `# FORGE Coding Task Factory — Execution Report`,
+    ``,
+    `## 1. Run & Repository Summary`,
+    `- **Run ID:** \`${run.id}\``,
+    `- **Final Status:** \`${run.status}\` (${accepted}/${run.targetAccepted || tasks.length} tasks accepted)`,
+    `- **Created At:** ${run.createdAt || '—'}`,
+    `- **Repository Name:** ${repo.source || 'local fixture'}`,
+    `- **Repository Location:** \`${repo.sourcePath || repo.path || '—'}\``,
+    `- **Workspace Path:** \`${repo.path || '—'}\``,
+    `- **Pinned Commit SHA:** \`${repo.sourceCommit || '—'}\``,
+    `- **Language / Baseline:** ${repo.language || 'unknown'} · \`${repo.baseline?.command || 'npm test'}\` (${repo.baseline?.status || '—'})`,
+    `- **LLM Provider / Model:** ${run.llm?.provider || 'local-contract'} (${run.llm?.model || 'default'})`,
+    `- **Execution Mode / Policy:** ${run.executionMode || 'auto_pilot'} · \`${run.policyId || 'factory-strict-v1'}\` · profile \`${run.validationProfile || 'strict'}\``,
+    ``,
+    `## 2. Generated Tasks, Files, Tests & Validation Gates (${passedChecks}/${totalChecks} Passed)`,
+    `| Task | Difficulty | Status | Implementation Files | Test Case Paths | Gates |`,
+    `| :--- | :--- | :--- | :--- | :--- | :--- |`,
+    ...tasks.map(t => {
+      const impls = [...new Set([...(t.implementationFiles || []), ...(t.solutionPath ? [t.solutionPath] : [])])].join(', ') || '—';
+      const tests = [...new Set([...(t.testFiles || []), ...(t.testPath ? [t.testPath] : [])])].join(', ') || '—';
+      const gateSummary = GATES.map(g => `${g.label}:${t.validation?.[g.id] || 'PENDING'}`).join(' · ');
+      return `| **${t.displayId || t.id}** ${t.title} | ${t.difficulty} | ${t.status} | \`${impls}\` | \`${tests}\` | ${gateSummary} |`;
+    }),
+    ``,
+    `## 3. Harbor Oracle & Exported Package`,
+    `- **Harbor Oracle:** \`${run.oracle?.status || 'N/A'}\` · \`${run.oracle?.command || 'docker run --rm --network none'}\` (exit ${run.oracle?.exitCode ?? '—'}, ${run.oracle?.durationMs ?? 0}ms)`,
+    `- **Package Directory:** \`${run.package?.path || 'Not exported'}\``,
+    `- **Package Checksum:** \`${run.package?.checksum || '—'}\``,
+    `- **Top-Level Manifest:** \`${run.package?.manifest?.path || '—'}\``,
+    `- **Validation Evidence:** \`${run.package?.evidence?.path || '—'}\``,
+    ...(run.package?.taskPackages || []).map(tp => `- **Bundle \`${tp.taskId}\`:** \`${tp.packagePath}\` (${(tp.files || []).length} files · \`${tp.manifest?.checksum || '—'}\`)`),
+    ``,
+    `## 4. Agent & Policy Fixer Audit Trail`,
+    `- **Agent Executions:** ${(run.agents || []).length} recorded`,
+    ...(run.agents || []).map(a => `  - ${a.name || a.agentId} · ${a.executionMode || run.llm?.provider || 'local'} · ${a.status} (${a.durationMs || 0}ms)`),
+    ...(policyFixes.length ? [`- **Policy Fixer Interventions:**`, ...policyFixes.map(p => `  - ${p.message}`)] : [`- **Policy Fixer Interventions:** None required`])
+  ];
+  return lines.join('\n');
+}
+
+function renderExportReport(run) {
+  const repo = run.repository || {};
+  const tasks = run.tasks || [];
+  const pkg = run.package || {};
+  const policyFixes = (run.events || []).filter(e => e.stage === 'POLICY_FIXER');
+
+  return `
+    <section class="card report-card">
+      <div class="report-header">
+        <div>
+          <span class="card-kicker" style="margin:0;">COMPLETE EXECUTION &amp; SUBMISSION REPORT</span>
+          <h2 class="card-title" style="margin:4px 0 0;">Audit Summary for ${escapeHtml(run.id)}</h2>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <button type="button" class="btn btn-subtle btn-sm" id="copyReportMdBtn">${COPY_SVG} Copy Report (.md)</button>
+          <button type="button" class="btn btn-primary btn-sm" id="downloadReportMdBtn">Download .md</button>
+        </div>
+      </div>
+
+      <dl class="report-kv">
+        <div class="report-kv-row"><dt>Run ID</dt><dd>${escapeHtml(run.id)}</dd></div>
+        <div class="report-kv-row"><dt>Final Status</dt><dd>${escapeHtml(run.status)} (${run.accepted || 0}/${run.targetAccepted || tasks.length})</dd></div>
+        <div class="report-kv-row"><dt>Repository Name</dt><dd>${escapeHtml(repo.source || 'local fixture')}</dd></div>
+        <div class="report-kv-row"><dt>Pinned Commit</dt><dd>${escapeHtml(repo.sourceCommit || '—')}</dd></div>
+        <div class="report-kv-row"><dt>Repo Location</dt><dd>${escapeHtml(repo.sourcePath || repo.path || '—')}</dd></div>
+        <div class="report-kv-row"><dt>Workspace Path</dt><dd>${escapeHtml(repo.path || '—')}</dd></div>
+        <div class="report-kv-row"><dt>Baseline Check</dt><dd>${escapeHtml(repo.baseline?.command || 'npm test')} · ${escapeHtml(repo.baseline?.status || '—')}</dd></div>
+        <div class="report-kv-row"><dt>Engine &amp; Policy</dt><dd>${escapeHtml(run.llm?.provider || 'local-contract')} (${escapeHtml(run.llm?.model || 'default')}) · ${escapeHtml(run.policyId || 'factory-strict-v1')}</dd></div>
+      </dl>
+
+      <div class="report-section-title">1. Tasks Built, Files Created, Test Case Paths &amp; 6-Gate Results</div>
+      <div class="matrix-wrap" style="padding:0;">
+        <table class="report-table">
+          <thead>
+            <tr>
+              <th>Task</th>
+              <th>Files Created / Artifacts</th>
+              <th>Test Case Paths</th>
+              <th>Validation Gates</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${tasks.map(t => {
+              const impls = [...new Set([...(t.implementationFiles || []), ...(t.solutionPath ? [t.solutionPath] : [])])];
+              const tests = [...new Set([...(t.testFiles || []), ...(t.testPath ? [t.testPath] : [])])];
+              const artNames = (t.artifacts || []).map(a => a.kind);
+              return `<tr>
+                <td>
+                  <code>${escapeHtml(t.displayId || t.id)}</code>
+                  <div style="font-weight:600;margin-top:4px;">${escapeHtml(t.title)}</div>
+                  <span class="pill ${escapeHtml(t.difficulty)}" style="margin-top:4px;">${escapeHtml(t.difficulty)} · ${escapeHtml(t.family || 'task')}</span>
+                </td>
+                <td>
+                  <ul class="report-path-list">
+                    ${impls.map(f => `<li>${escapeHtml(f)}</li>`).join('') || '<li>—</li>'}
+                    ${artNames.length ? `<li style="color:var(--muted);margin-top:4px;">Artifacts: ${escapeHtml(artNames.join(', '))}</li>` : ''}
+                  </ul>
+                </td>
+                <td>
+                  <ul class="report-path-list">
+                    ${tests.map(f => `<li>${escapeHtml(f)}</li>`).join('') || '<li>—</li>'}
+                  </ul>
+                </td>
+                <td>
+                  <div class="policy-pills" style="margin-top:0;gap:4px;">
+                    ${GATES.map(g => {
+                      const st = t.validation?.[g.id] || 'PENDING';
+                      return `<span class="pill ${st === 'PASS' ? 'pass' : st === 'FAIL' ? 'fail' : ''}" style="font-size:10px;padding:2px 6px;">${st === 'PASS' ? '✓' : st === 'FAIL' ? '✕' : '○'} ${escapeHtml(g.label)}</span>`;
+                    }).join('')}
+                  </div>
+                </td>
+                <td><span class="pill ${t.status === 'ACCEPTED' ? 'pass' : 'fail'}">${escapeHtml(t.status)}</span></td>
+              </tr>`;
+            }).join('')}
+          </tbody>
+        </table>
+      </div>
+
+      <div class="report-section-title">2. Harbor Oracle &amp; Exported Package Verification</div>
+      <dl class="report-kv" style="margin-bottom:10px;">
+        <div class="report-kv-row"><dt>Harbor Oracle</dt><dd>${escapeHtml(run.oracle?.status || 'N/A')} · exit ${run.oracle?.exitCode ?? '—'} · ${run.oracle?.durationMs ?? 0}ms</dd></div>
+        <div class="report-kv-row"><dt>Oracle Command</dt><dd>${escapeHtml(run.oracle?.command || 'docker run --rm --network none')}</dd></div>
+        <div class="report-kv-row"><dt>Package Folder</dt><dd>${escapeHtml(pkg.path || 'Not exported')}</dd></div>
+        <div class="report-kv-row"><dt>Package SHA-256</dt><dd>${escapeHtml(pkg.checksum || '—')}</dd></div>
+        <div class="report-kv-row"><dt>Manifest File</dt><dd>${escapeHtml(pkg.manifest?.path || '—')}</dd></div>
+        <div class="report-kv-row"><dt>Evidence File</dt><dd>${escapeHtml(pkg.evidence?.path || '—')}</dd></div>
+      </dl>
+
+      ${(pkg.taskPackages || []).length ? `
+        <div class="report-section-title">3. Per-Task Harbor Bundles (${pkg.taskPackages.length})</div>
+        <table class="report-table">
+          <thead><tr><th>Bundle ID</th><th>Bundle Path</th><th>Files</th><th>Manifest Checksum</th></tr></thead>
+          <tbody>
+            ${pkg.taskPackages.map(tp => `<tr>
+              <td><code>${escapeHtml(tp.taskId)}</code></td>
+              <td style="font:500 11px var(--mono);word-break:break-all;">${escapeHtml(tp.packagePath)}</td>
+              <td style="font:500 11px var(--mono);">${(tp.files || []).map(f => f.kind).join(', ')}</td>
+              <td style="font:500 11px var(--mono);color:var(--muted);">${escapeHtml(String(tp.manifest?.checksum || '—').slice(0, 26))}…</td>
+            </tr>`).join('')}
+          </tbody>
+        </table>
+      ` : ''}
+
+      <div class="report-section-title">4. Agent Executions &amp; Policy Fixer Audit (${(run.agents || []).length} runs)</div>
+      <div class="policy-pills" style="margin-top:6px;">
+        ${(run.agents || []).map(a => `<span class="pill">${escapeHtml(a.name || a.agentId)} · ${a.durationMs || 0}ms</span>`).join('') || '<span class="pill">No agent traces</span>'}
+      </div>
+      ${policyFixes.length ? `<ul class="report-path-list" style="margin-top:8px;">${policyFixes.map(p => `<li>✓ ${escapeHtml(p.message)}</li>`).join('')}</ul>` : ''}
+    </section>
+  `;
+}
+
 function renderExport(run) {
   const accepted = (run.tasks || []).filter(t => t.status === 'ACCEPTED' || t.status === 'VALIDATED').length;
   const totalChecks = (run.tasks || []).reduce((sum, t) => sum + (t.validation?.checks?.length || 0), 0);
@@ -971,6 +1208,8 @@ function renderExport(run) {
         ${renderCodeEditor(repro, { lang: 'sh', label: 'sh' })}
       </section>
     </div>
+
+    ${renderExportReport(run)}
   `;
 }
 
@@ -1079,11 +1318,14 @@ function renderTelemetryDrawer() {
 }
 
 const diagnosingAlertIds = new Set();
+const attemptedDiagnoseIds = new Set();
 
 async function requestBlockerDiagnosis(runId, alertId, force = false) {
   const key = `${runId}:${alertId}`;
-  if (!force && diagnosingAlertIds.has(key)) return;
+  if (!force && (diagnosingAlertIds.has(key) || attemptedDiagnoseIds.has(key))) return;
+  if (force) soundEngine.start();
   diagnosingAlertIds.add(key);
+  attemptedDiagnoseIds.add(key);
   renderAlertModal();
   try {
     const updated = await api(`/api/v1/factory-runs/${encodeURIComponent(runId)}/diagnose`, {
@@ -1092,6 +1334,7 @@ async function requestBlockerDiagnosis(runId, alertId, force = false) {
       body: JSON.stringify({ force })
     });
     diagnosingAlertIds.delete(key);
+    if (force) soundEngine.stepSuccess();
     applyRunUpdate(updated);
   } catch {
     diagnosingAlertIds.delete(key);
@@ -1112,7 +1355,7 @@ function renderAlertModal() {
   const diagKey = `${run.id}:${blocker.id}`;
   const isDiagnosing = diagnosingAlertIds.has(diagKey);
   const diag = blocker.diagnosis || null;
-  if (!diag && !isDiagnosing) {
+  if (!diag && !isDiagnosing && !attemptedDiagnoseIds.has(diagKey)) {
     requestBlockerDiagnosis(run.id, blocker.id, false);
   }
 
@@ -1126,7 +1369,7 @@ function renderAlertModal() {
   };
 
   const sevClass = `severity-${String(blocker.severity || 'BLOCKED').toLowerCase()}`;
-  const advisorHtml = diag
+  const advisorHtml = !isDiagnosing && diag
     ? `
       <div class="advisor-block">
         <small>WHAT HAPPENED</small>
@@ -1147,8 +1390,9 @@ function renderAlertModal() {
         <span style="font:500 10px var(--mono);color:var(--muted);">${escapeHtml(diag.provider || 'advisor')}</span>
       </div>
     `
-    : `<div class="advisor-block" style="padding:18px 0;text-align:center;">
+    : `<div class="advisor-block" style="padding:26px 0;text-align:center;display:grid;gap:10px;justify-items:center;">
         <span class="pill pill-live"><span class="spinner-inline"></span> Reasoning on root cause &amp; fix steps…</span>
+        <span style="font:500 11px var(--mono);color:var(--muted);">Querying ${escapeHtml(run.llm?.provider || 'advisor')} (${escapeHtml(run.llm?.model || 'default')})</span>
       </div>`;
 
   root.innerHTML = `
@@ -1176,13 +1420,13 @@ function renderAlertModal() {
               ${renderCodeEditor([blocker.command ? `$ ${blocker.command}` : '', blocker.logs].filter(Boolean).join('\n\n'), { lang: 'js', label: 'diagnostic log' })}
             ` : ''}
           </div>
-          <aside class="alert-advisor">
+          <aside class="alert-advisor${isDiagnosing ? ' is-analyzing' : ''}">
             <div class="alert-advisor-head">
               <div>
                 <small style="display:block;font:600 10px var(--mono);color:var(--coral);letter-spacing:0.08em;">AI DIAGNOSTIC ADVISOR</small>
                 <h3>Root Cause &amp; Next-Step Fix</h3>
               </div>
-              <button type="button" class="btn btn-subtle btn-sm" id="rediagnoseBtn" ${isDiagnosing ? 'disabled' : ''}>Re-analyze</button>
+              <button type="button" class="btn btn-subtle btn-sm" id="rediagnoseBtn" ${isDiagnosing ? 'disabled' : ''}>${isDiagnosing ? '<span class="spinner-inline"></span> Analyzing…' : 'Re-analyze'}</button>
             </div>
             ${advisorHtml}
           </aside>
@@ -1294,8 +1538,34 @@ function bindStageEvents() {
   // Station 03/04 task selection
   document.querySelectorAll('[data-select-task]').forEach(btn => {
     btn.onclick = () => {
+      soundEngine.click();
       state.selectedTaskId = btn.dataset.selectTask;
+      state.selectedImplFile = null;
+      state.selectedTestFile = null;
       renderStageCanvas();
+    };
+  });
+
+  // Station 04 clickable file chips (Solution Coder & Test Designer)
+  document.querySelectorAll('[data-build-pane]').forEach(btn => {
+    btn.onclick = () => {
+      if (!state.run) return;
+      soundEngine.click();
+      const pane = btn.dataset.buildPane;
+      const filePath = btn.dataset.filePath;
+      if (pane === 'impl') state.selectedImplFile = filePath;
+      else state.selectedTestFile = filePath;
+      renderStageCanvas();
+      // If not already in artifact JSON or cache, fetch from run workspace
+      const artifacts = state.artifactsCache.get(state.run.id) || [];
+      const selected = (state.run.tasks || []).find(t => t.id === state.selectedTaskId) || state.run.tasks?.[0];
+      const taskArts = artifacts.filter(a => a.taskId === selected?.id);
+      const art = pane === 'impl'
+        ? taskArts.find(a => a.kind === 'reference-patch' || a.kind === 'reference-solution')
+        : taskArts.find(a => a.kind === 'test-suite');
+      if (extractFileContentFromArtifact(art, filePath) === null) {
+        fetchWorkspaceFile(state.run.id, filePath);
+      }
     };
   });
 
@@ -1317,6 +1587,29 @@ function bindStageEvents() {
     await api(`/api/v1/factory-runs/${encodeURIComponent(state.run.id)}/open-package`, { method: 'POST' });
   });
   $('#startFreshRunBtn')?.addEventListener('click', startNewRunForm);
+  $('#copyReportMdBtn')?.addEventListener('click', e => {
+    if (!state.run) return;
+    const btn = e.currentTarget;
+    navigator.clipboard?.writeText(buildMarkdownReport(state.run));
+    soundEngine.click();
+    const prev = btn.innerHTML;
+    btn.innerHTML = `${CHECK_SVG} Copied!`;
+    setTimeout(() => { btn.innerHTML = prev; }, 1400);
+  });
+  $('#downloadReportMdBtn')?.addEventListener('click', () => {
+    if (!state.run) return;
+    soundEngine.stepSuccess();
+    const md = buildMarkdownReport(state.run);
+    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `forge-report-${state.run.id}.md`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  });
   $('#copyReproBtn')?.addEventListener('click', e => {
     const text = e.target.closest('.card')?.querySelector('.code-box')?.textContent || '';
     navigator.clipboard?.writeText(text);
@@ -1445,10 +1738,50 @@ $('#runSelect').onchange = e => {
 $('#newRunBtn').onclick = startNewRunForm;
 $('#modeAutoBtn').onclick = () => setMode('auto_pilot');
 $('#modeStepBtn').onclick = () => setMode('step_by_step');
-$('#cancelRunBtn').onclick = async () => {
+function openCancelConfirmModal(run) {
+  if (!run) return;
+  document.querySelector('.confirm-cancel-modal')?.remove();
+  const modal = document.createElement('div');
+  modal.className = 'alert-modal confirm-cancel-modal';
+  modal.setAttribute('role', 'alertdialog');
+  modal.setAttribute('aria-modal', 'true');
+  modal.innerHTML = `
+    <div class="alert-backdrop" data-close-confirm></div>
+    <section class="alert-card" style="width:min(480px,94vw);">
+      <div class="alert-top">
+        <span class="alert-badge">⚠ KILL SWITCH · ${escapeHtml(run.machine?.currentStation || run.stage || 'RUNNING')}</span>
+        <button type="button" class="icon-btn" data-close-confirm aria-label="Close">×</button>
+      </div>
+      <h2>Cancel Active Factory Run?</h2>
+      <p class="alert-cause">This will immediately abort <code>${escapeHtml(run.id)}</code> and stop the active agent/worker. Any in-progress stage will be marked <strong>CANCELLED</strong>.</p>
+      <div class="alert-actions">
+        <button type="button" class="btn btn-subtle" data-close-confirm>Keep Running</button>
+        <button type="button" class="btn btn-danger" id="confirmCancelRunBtn" style="margin-left:auto;">Yes, Cancel Run</button>
+      </div>
+    </section>
+  `;
+  document.body.appendChild(modal);
+  const close = () => { soundEngine.click(); modal.remove(); };
+  modal.querySelectorAll('[data-close-confirm]').forEach(el => { el.onclick = close; });
+  modal.querySelector('#confirmCancelRunBtn').onclick = async e => {
+    e.currentTarget.disabled = true;
+    e.currentTarget.textContent = 'Cancelling…';
+    soundEngine.error();
+    try {
+      const updated = await api(`/api/v1/factory-runs/${encodeURIComponent(run.id)}/cancel`, { method: 'POST' });
+      modal.remove();
+      applyRunUpdate(updated);
+    } catch (err) {
+      modal.remove();
+      alert(`Cancel failed: ${err.message}`);
+    }
+  };
+}
+
+$('#cancelRunBtn').onclick = () => {
   if (!state.run) return;
-  const updated = await api(`/api/v1/factory-runs/${encodeURIComponent(state.run.id)}/cancel`, { method: 'POST' });
-  applyRunUpdate(updated);
+  soundEngine.click();
+  openCancelConfirmModal(state.run);
 };
 
 const SUN_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path></svg>';
