@@ -637,7 +637,10 @@ async function startRun(input = {}) {
     return enrichRun(failedRun);
   }
 
-  const baseline = await runBaseline(repository);
+  const intakeDepLogs = [];
+  const baseline = await runBaseline(repository, runId, msg => {
+    intakeDepLogs.push({ stage: 'DEPS_INSTALL', status: 'COMPLETED', message: msg, at: new Date().toISOString() });
+  });
   repository.baseline = baseline;
 
   const stateId = (await taskStateId('PROPOSED')) || 'task-proposed';
@@ -684,10 +687,12 @@ async function startRun(input = {}) {
     },
     events: [
       { stage: 'INTAKE', status: 'COMPLETED', message: `Pinned ${repository.sourceCommit}`, at: new Date().toISOString() },
+      ...intakeDepLogs,
       { stage: 'INTAKE', status: baseline.status === 'PASS' ? 'COMPLETED' : 'WARNING', message: `Baseline ${baseline.status}: ${baseline.command}`, at: new Date().toISOString() }
     ],
     logs: [
       { stage: 'INTAKE', status: 'COMPLETED', message: `Pinned ${repository.sourceCommit}`, at: new Date().toISOString() },
+      ...intakeDepLogs,
       { stage: 'INTAKE', status: baseline.status === 'PASS' ? 'COMPLETED' : 'WARNING', message: `Baseline ${baseline.status}: ${baseline.command}`, at: new Date().toISOString() }
     ],
     proposals: [],
@@ -1222,9 +1227,14 @@ async function runValidateStage(runId) {
           });
         });
       };
+      const onDepLog = msg => {
+        updateRun(runId, run => {
+          pushEvent(run, { stage: 'DEPS_INSTALL', status: 'COMPLETED', message: msg });
+        });
+      };
       const validation = tpl && isFixtureRepo(initial.repository)
         ? await runTaskValidation(runId, tpl, validationProfile, initial.repository)
-        : await runDynamicTaskValidation(runId, task, validationProfile, initial.repository, onGateComplete, allGeneratedTests);
+        : await runDynamicTaskValidation(runId, task, validationProfile, initial.repository, onGateComplete, allGeneratedTests, onDepLog);
 
       validationResults.push({ task, validation });
       updateRun(runId, run => {

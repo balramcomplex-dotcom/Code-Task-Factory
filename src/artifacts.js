@@ -100,7 +100,7 @@ function buildEnvironmentDockerfile(run) {
       `RUN apt-get update && apt-get install -y --no-install-recommends git less && rm -rf /var/lib/apt/lists/*`,
       `WORKDIR /workspace`,
       cloneStep,
-      `RUN pip install --no-cache-dir pytest && (pip install --no-cache-dir -e . || true)`,
+      `RUN if [ -f requirements.txt ]; then (pip install --no-cache-dir -r requirements.txt || true); fi && pip install --no-cache-dir pytest && (pip install --no-cache-dir -e . || true)`,
       `ENV PYTHONDONTWRITEBYTECODE=1`,
       ``
     ].join('\n');

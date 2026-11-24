@@ -5,6 +5,7 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { query } = require('./db');
 const { loadValidationChecks } = require('./db-store');
+const { bootstrapNodeDependencies } = require('./baseline');
 
 const exec = promisify(execFile);
 const ROOT = path.join(__dirname, '..');
@@ -86,8 +87,9 @@ function mutateSourceContent(source, filePath = '') {
 }
 
 function detectTestRunnerCommand(repoPath, testFiles, language = 'javascript') {
+  const relTests = testFiles.map(f => (path.isAbsolute(f) ? path.relative(repoPath, f) : f));
   if (language === 'python') {
-    return { bin: 'python3', args: ['-m', 'pytest', '-x', '-q', ...testFiles] };
+    return { bin: 'python3', args: ['-m', 'pytest', '-x', '-q', ...relTests] };
   }
   if (language === 'cpp') {
     return { bin: 'ctest', args: ['--test-dir', '.forge-build', '--output-on-failure'] };
@@ -100,12 +102,13 @@ function detectTestRunnerCommand(repoPath, testFiles, language = 'javascript') {
       const testScript = String(pkg.scripts?.test || '');
       if (deps.jest || testScript.includes('jest')) {
         const localJest = path.join(repoPath, 'node_modules', '.bin', 'jest');
-        if (fs.existsSync(localJest)) return { bin: localJest, args: ['--runInBand', ...testFiles] };
-        return { bin: 'npx', args: ['--no-install', 'jest', '--runInBand', ...testFiles] };
+        if (fs.existsSync(localJest)) return { bin: localJest, args: ['--runInBand', ...relTests] };
+        return { bin: 'npx', args: ['--no-install', 'jest', '--runInBand', ...relTests] };
       }
       if (deps.vitest || testScript.includes('vitest')) {
         const localVitest = path.join(repoPath, 'node_modules', '.bin', 'vitest');
-        if (fs.existsSync(localVitest)) return { bin: localVitest, args: ['run', ...testFiles] };
+        if (fs.existsSync(localVitest)) return { bin: localVitest, args: ['run', ...relTests] };
+        return { bin: 'pnpm', args: ['vitest', 'run', ...relTests] };
       }
     } catch { /* fall through */ }
   }
@@ -114,12 +117,16 @@ function detectTestRunnerCommand(repoPath, testFiles, language = 'javascript') {
 
 const builtPythonImages = new Set();
 
-async function ensurePythonValidationImage(runId, repoPath) {
+async function ensurePythonValidationImage(runId, repoPath, onLog = () => {}) {
   const image = `forge-py-val:${runId}`;
   if (builtPythonImages.has(image)) return image;
+  const started = Date.now();
+  onLog(`Installing Python dependencies & pytest inside Docker validation image (${image})...`);
+  console.log(`[DEPS_INSTALL] Building Python validation image ${image} for ${repoPath}`);
   const dockerfile = path.join(ROOT, 'runner', 'Dockerfile.python');
   await exec('docker', ['build', '--tag', image, '--file', dockerfile, repoPath], { cwd: ROOT, timeout: 300000, maxBuffer: 8 * 1024 * 1024 });
   builtPythonImages.add(image);
+  onLog(`Python dependency image (${image}) ready in ${((Date.now() - started) / 1000).toFixed(1)}s`);
   return image;
 }
 
@@ -127,7 +134,7 @@ function dockerPyArgs(image, repoPath, pytestArgs) {
   return ['run', '--rm', '--network', 'none', '--cpus', '1', '--memory', '512m', '--pids-limit', '64', '-v', `${repoPath}:/workspace`, '-w', '/workspace', image, 'python', '-m', 'pytest', ...pytestArgs];
 }
 
-async function runDynamicTaskValidation(runId, task, profile, repository, onGateComplete = () => {}, allGeneratedTests = []) {
+async function runDynamicTaskValidation(runId, task, profile, repository, onGateComplete = () => {}, allGeneratedTests = [], onLog = () => {}) {
   const timeout = profile?.timeout_seconds || 120;
   const repoPath = path.resolve(repository.path);
   const isPython = repository.language === 'python';
@@ -147,10 +154,16 @@ async function runDynamicTaskValidation(runId, task, profile, repository, onGate
   let pyImage = null;
   if (isPython) {
     try {
-      pyImage = await ensurePythonValidationImage(runId, repoPath);
+      pyImage = await ensurePythonValidationImage(runId, repoPath, onLog);
     } catch (err) {
       const fail = pushCheck({ checkName: 'baseline_integrity', command: 'docker build runner/Dockerfile.python', expectedExitCode: 0, exitCode: 1, status: 'FAIL', stdout: err.stdout || '', stderr: err.stderr || err.message, durationMs: 0 });
       return persistValidation(runId, task, profile, [fail]);
+    }
+  } else if (repository.language === 'javascript') {
+    try {
+      await bootstrapNodeDependencies(repoPath, onLog);
+    } catch (err) {
+      onLog(`Dependency install warning: ${err.message}`);
     }
   }
 

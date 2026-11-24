@@ -3,7 +3,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends less && rm -rf 
 RUN useradd --create-home --shell /bin/bash forge
 WORKDIR /workspace
 COPY . /workspace
-RUN pip install --no-cache-dir pytest && (pip install --no-cache-dir -e . || true)
+RUN if [ -f requirements.txt ]; then (pip install --no-cache-dir -r requirements.txt || true); fi && pip install --no-cache-dir pytest && (pip install --no-cache-dir -e . || true)
 RUN chown -R forge:forge /workspace
 USER forge
 ENV PYTHONDONTWRITEBYTECODE=1
