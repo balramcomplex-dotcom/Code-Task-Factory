@@ -1490,7 +1490,7 @@ function bindStageEvents() {
     const isCustom = e.target.value.trim() && e.target.value.trim() !== 'fixture-repo';
     if (isCustom && state.intakeForm.provider === 'local-contract' && state.providerStatus?.ollama?.available) {
       state.intakeForm.provider = 'ollama';
-      state.intakeForm.model = state.providerStatus.ollama.model || 'qwen2.5:7b';
+      state.intakeForm.model = state.providerStatus.ollama.model || 'qwen2.5-coder:7b';
       const provSel = $('#inProvider');
       const modIn = $('#inModel');
       const endIn = $('#inEndpoint');
@@ -1898,7 +1898,7 @@ async function init() {
     state.providerStatus = await api('/api/v1/llm/providers');
     if (state.providerStatus?.ollama?.available) {
       state.intakeForm.provider = 'ollama';
-      state.intakeForm.model = state.providerStatus.ollama.model || 'qwen2.5:7b';
+      state.intakeForm.model = state.providerStatus.ollama.model || 'qwen2.5-coder:7b';
     }
   } catch { /* ignore */ }
   try {
