@@ -6,6 +6,7 @@ const { loadAgentDefinitions, loadActivePrompts } = require('./db-store');
 const { normalizeProposals } = require('./discovery');
 const { recordLlmExchange } = require('./llm-tracker');
 const { verifyAndHealGeneratedSource } = require('./syntax-gate');
+const { profileRepository } = require('./repo-profiler');
 const providerControllers = new Set();
 function providerController(signal) { const controller = new AbortController(); providerControllers.add(controller); if (signal) signal.addEventListener('abort', () => controller.abort(), { once: true }); return controller; }
 function abortProviderRequests() { for (const controller of providerControllers) controller.abort(); }
@@ -201,18 +202,35 @@ function contract(agent, prompt, input, output, executionMode = 'local-contract'
 
 async function runAgent(agent, prompt, input, outputFactory, llmConfig, progress = () => {}, signal) {
   signal ||= llmConfig?.signal;
+  if (agent?.id === 'repo-analyst' && input?.mode === 'repository-discovery' && prompt) {
+    prompt = {
+      ...prompt,
+      system_prompt: `${prompt.system_prompt} Use the provided staticProfile (manifest, publicApi, directoryTree, testConventions, dependencyGraph, baseline) to produce a grounded RepositoryProfile & ArchitectureMap. Return strict JSON with keys: architecture (concise overview), packageName, importRoot, packageManager, testRunner, keyModules (array of {path, role}), extensionPoints (array of base classes, hooks, or subsystems suitable for NEW additive features), alreadyImplemented (array of existing public features/symbols that MUST NOT be duplicated), and testabilityNotes (how isolated unit tests run with zero network access).`
+    };
+  }
+  if (agent?.id === 'task-planner' && input?.mode === 'repository-discovery' && prompt) {
+    prompt = {
+      ...prompt,
+      system_prompt: `${prompt.system_prompt} Use repositoryProfile and staticProfile (manifest, alreadyImplementedSymbols, testConventions, dependencyGraph) to propose substantively distinct, realistic NEW feature-development tasks. HARD RULES: (1) NEVER propose features already present in alreadyImplementedSymbols or existing modules; (2) NEVER propose bug fixes, docs-only, README-only, or config-only tasks; (3) NEVER require external network calls or real credentials; (4) Every proposal must target a distinct subsystem/extension point with verifiable behavior in isolated Docker using the repository's own testRunner and installed dependencies. Return strict JSON: {"proposals":[{"title","summary","family","difficulty","requirements":[],"acceptanceCriteria":[],"rationale","sourceFiles":[]}]}.`
+    };
+  }
   if (agent?.id === 'spec-writer' && input?.mode === 'task-specification' && prompt) {
+    const dep = input.dependencyGraph || {};
+    const tc = input.testConventions || {};
     const langHint = input.repository?.language === 'python'
-      ? ' For Python repositories, set targetModule to a NEW standalone module inside the package (e.g. "src/click/forge_<short_name>.py") and testFile to "tests/test_forge_<short_name>.py". CRITICAL: Design the entire feature as NEW exported functions/classes/subclasses in targetModule (e.g. a new Click ParamType subclass, Command/Group subclass, or helper class/functions) — NEVER require adding parameters or modifying existing built-in repository functions because existing files remain untouched for regression safety.'
-      : '';
+      ? ` For Python repositories, set targetModule to a NEW standalone module inside "${dep.sourceDir || 'src'}" (e.g. "${dep.sourceDir || 'src/click'}/forge_<short_name>.py") and testFile to "${tc.testDirectory || 'tests'}/test_forge_<short_name>.py". CRITICAL: Design the entire feature as NEW exported functions/classes/subclasses in targetModule — NEVER require adding parameters or modifying existing built-in repository functions because existing files remain untouched for regression safety.`
+      : ` Set targetModule to a NEW standalone source file inside "${dep.sourceDir || 'src'}" and testFile matching "${tc.testFilePattern || 'test/forge-feature.test.js'}". Design the feature as NEW exported symbols in targetModule without modifying existing repository files.`;
     prompt = { ...prompt, system_prompt: `${prompt.system_prompt} Return JSON with keys: taskId, title, targetModule (new source file path to create), testFile (new test file path to create), exportedSymbols (array of exact function/class names and signatures to implement and test), requirements (non-empty array of concrete strings), acceptanceCriteria (non-empty array of testable strings), implementationNotes (string).${langHint}` };
   }
   if (agent?.id === 'solution-coder' && input?.mode === 'implementation' && prompt) {
     const isJs = input.repositoryLanguage === 'javascript';
     const isPy = input.repositoryLanguage === 'python';
+    const dep = input.dependencyGraph || {};
     const modRule = isJs && input.moduleSystem === 'commonjs' ? ' CRITICAL: Repository uses CommonJS (require/module.exports). NEVER use ESM import/export syntax.' : '';
-    const depsRule = isJs && Array.isArray(input.installedDependencies) ? ` Only import Node built-ins, files from fileList, or these installed packages: [${input.installedDependencies.join(', ')}].` : '';
-    const pyRule = isPy ? ' CRITICAL FOR PYTHON: Implement the feature in the EXACT path given by specification.targetModule using ONLY Python stdlib and the repository package (e.g. import click). Include EVERY stdlib import you reference (e.g. textwrap, re, json, os, pathlib). Export every exact name and signature listed in specification.exportedSymbols as plain callable Python functions/classes returning values directly (do NOT wrap return-value functions in @click.command unless the spec explicitly defines a CLI command). Do NOT modify existing large files.' : '';
+    const depsRule = Array.isArray(dep.allowedRuntimeDeps) && dep.allowedRuntimeDeps.length
+      ? ` Allowed third-party runtime dependencies: [${dep.allowedRuntimeDeps.join(', ')}]. NEVER import any unlisted external package.`
+      : (isJs && Array.isArray(input.installedDependencies) ? ` Only import Node built-ins, files from fileList, or these installed packages: [${input.installedDependencies.join(', ')}].` : '');
+    const pyRule = isPy ? ` CRITICAL FOR PYTHON: Implement the feature in the EXACT path given by specification.targetModule using ONLY Python stdlib and the repository package ("${dep.importRoot || 'click'}"). Include EVERY stdlib import you reference (e.g. textwrap, re, json, os, pathlib). Export every exact name and signature listed in specification.exportedSymbols as plain callable Python functions/classes returning values directly (do NOT wrap return-value functions in @click.command unless the spec explicitly defines a CLI command). Do NOT modify existing large files.` : '';
     const additiveRule = ' CRITICAL SAFETY RULE: NEVER overwrite or truncate existing large repository files. Create the NEW self-contained feature module specified in specification.targetModule.';
     const repairRule = input.repairFeedback ? ` Previous validation failed with: ${input.repairFeedback}. Fix this exact issue.` : '';
     prompt = { ...prompt, system_prompt: `${prompt.system_prompt} Return JSON with a files array. Every item must be {path,content}; content must be complete, syntactically valid source code.${additiveRule}${pyRule}${modRule}${depsRule}${repairRule}` };
@@ -220,13 +238,15 @@ async function runAgent(agent, prompt, input, outputFactory, llmConfig, progress
   if (agent?.id === 'test-designer' && input?.mode === 'test-design' && prompt) {
     const isJs = input.repositoryLanguage === 'javascript';
     const isPy = input.repositoryLanguage === 'python';
+    const dep = input.dependencyGraph || {};
+    const tc = input.testConventions || {};
+    const depAnalysisRule = ` MANDATORY DEPENDENCY ANALYSIS BEFORE WRITING TESTS: First verify (a) the exact import statement for specification.targetModule using "${dep.localImportPrefix || 'local import'}", (b) the exact test runner "${tc.testRunner || input.testRunner || 'pytest'}" matching testConventions.exemplar, and (c) that EVERY third-party import is in allowedTestDeps: [${(dep.allowedTestDeps || input.installedDependencies || []).join(', ')}] (or language stdlib). NEVER invent uninstalled packages, fixtures, or helpers. Include a "dependencyAnalysis": {"targetImport": "...", "testRunner": "...", "thirdPartyDepsUsed": []} field alongside "files".`;
     const modRule = isJs && input.moduleSystem === 'commonjs' ? ' CRITICAL: Repository uses CommonJS (require/module.exports). NEVER use ESM import/export syntax.' : '';
-    const runnerRule = input.testRunner ? ` Use ${input.testRunner} syntax matching the repository test suite.` : '';
-    const depsRule = isJs && Array.isArray(input.installedDependencies) ? ` Compute exact relative require() paths from your test file path to files in fileList. NEVER import third-party packages outside installedDependencies: [${input.installedDependencies.join(', ')}].` : '';
-    const pyRule = isPy ? ' CRITICAL FOR PYTHON: Write pytest tests in the EXACT path given by specification.testFile. Import and test ONLY the exact NEW symbols listed in specification.exportedSymbols from specification.targetModule (e.g. if targetModule is "src/click/forge_x.py", import from "click.forge_x"). NEVER assert new parameters or changed behavior on unmodified existing library functions (e.g. click.progressbar) because existing files are untouched. Call the exported functions/classes directly matching their exact signatures (only use CliRunner if testing a Click Command/Group defined in targetModule).' : '';
+    const runnerRule = (tc.testRunner || input.testRunner) ? ` Use ${tc.testRunner || input.testRunner} syntax matching the repository test suite.` : '';
+    const pyRule = isPy ? ` CRITICAL FOR PYTHON: Write pytest tests in the EXACT path given by specification.testFile. Import and test ONLY the exact NEW symbols listed in specification.exportedSymbols from specification.targetModule (e.g. if targetModule is "${dep.sourceDir || 'src/click'}/forge_x.py", import from "${dep.importRoot || 'click'}.forge_x"). NEVER assert new parameters or changed behavior on unmodified existing library functions (e.g. click.progressbar) because existing files are untouched. Call the exported functions/classes directly matching their exact signatures.` : '';
     const newTestRule = ' Create a NEW dedicated, concise test file (under 120 lines, do NOT overwrite existing test files) that tests the new feature requirements independently.';
     const repairRule = input.repairFeedback ? ` Previous validation failed with: ${input.repairFeedback}. Fix this exact issue.` : '';
-    prompt = { ...prompt, system_prompt: `${prompt.system_prompt} Return JSON with a files array. Every item must be {path,content}; content must be complete, syntactically valid test code.${newTestRule}${pyRule}${modRule}${runnerRule}${depsRule}${repairRule}` };
+    prompt = { ...prompt, system_prompt: `${prompt.system_prompt} Return JSON with "dependencyAnalysis" and "files" array. Every item in files must be {path,content}; content must be complete, syntactically valid test code.${depAnalysisRule}${newTestRule}${pyRule}${modRule}${runnerRule}${repairRule}` };
   }
   if (signal?.aborted) throw new Error('Execution cancelled by operator');
   const selectedProvider = provider(llmConfig); const started = Date.now();
@@ -310,10 +330,47 @@ async function runAgentPipeline(repo, tasks, policy = { config_json: { targetAcc
 
 async function runDiscoveryPipeline(repo, policy = { config_json: { targetAccepted: 5, candidateBudget: 15 } }, llmConfig = {}, progress = () => {}, signal) {
   const agents = await loadAgentDefinitions(); const prompts = await loadActivePrompts(); const get = id => agents.find(agent => agent.id === id); const prompt = id => prompts.find(item => item.agent_id === id);
-  const fileList = (repo.files || []).slice(0, 200);
-  const analyst = await runAgent(get('repo-analyst'), prompt('repo-analyst'), { mode: 'repository-discovery', sourceCommit: repo.sourceCommit, path: repo.path, language: repo.language, fileCount: (repo.files || []).length, files: fileList, tests: repo.tests, testCommands: repo.testCommands, baseline: repo.baseline }, () => ({ architecture: 'Repository profile derived from the supplied snapshot', languages: [repo.language], files: fileList, tests: repo.tests, baseline: repo.baseline }), llmConfig, progress, signal);
+  const staticProfile = repo.staticProfile || profileRepository(repo);
+  const fileList = (repo.files || []).slice(0, 120);
+  const analyst = await runAgent(
+    get('repo-analyst'),
+    prompt('repo-analyst'),
+    {
+      mode: 'repository-discovery',
+      sourceCommit: repo.sourceCommit,
+      language: repo.language,
+      fileCount: (repo.files || []).length,
+      staticProfile,
+      files: fileList,
+      testCommands: repo.testCommands,
+      baseline: repo.baseline
+    },
+    () => ({ architecture: 'Repository profile derived from the supplied snapshot', languages: [repo.language], staticProfile, files: fileList, tests: repo.tests, baseline: repo.baseline }),
+    llmConfig,
+    progress,
+    signal
+  );
   const plannerPrompt = prompt('task-planner') || { system_prompt: 'Propose repository-specific coding opportunities as JSON.' };
-  const planner = await runAgent(get('task-planner'), plannerPrompt, { mode: 'repository-discovery', repositoryProfile: analyst.output, target: policy.config_json.targetAccepted, candidateBudget: policy.config_json.candidateBudget, instruction: 'Do not reuse a catalog. Propose distinct, testable feature-development opportunities grounded in this repository source code (NEVER docs-only, README-only, or bug-fix tasks). Return {"proposals":[{"title","summary","family","difficulty","requirements":[],"acceptanceCriteria":[],"rationale","sourceFiles":[]}]}.' }, () => ({ proposals: normalizeProposals(null, repo) }), llmConfig, progress);
+  const planner = await runAgent(
+    get('task-planner'),
+    plannerPrompt,
+    {
+      mode: 'repository-discovery',
+      repositoryProfile: analyst.output,
+      staticProfile: {
+        manifest: staticProfile.manifest,
+        alreadyImplementedSymbols: staticProfile.publicApi?.alreadyImplementedSymbols || [],
+        testConventions: { testRunner: staticProfile.testConventions?.testRunner, testDirectory: staticProfile.testConventions?.testDirectory, testFilePattern: staticProfile.testConventions?.testFilePattern },
+        dependencyGraph: staticProfile.dependencyGraph
+      },
+      target: policy.config_json.targetAccepted,
+      candidateBudget: policy.config_json.candidateBudget
+    },
+    () => ({ proposals: normalizeProposals(null, repo) }),
+    llmConfig,
+    progress,
+    signal
+  );
   return { analyst, planner, proposals: normalizeProposals(planner.output, repo), provider: provider(llmConfig), model: model(llmConfig) };
 }
 
@@ -322,6 +379,7 @@ async function runSpecificationPipeline(repo, tasks, llmConfig = {}, progress = 
   const prompts = await loadActivePrompts();
   const specAgent = agents.find(agent => agent.id === 'spec-writer');
   const specPrompt = prompts.find(item => item.agent_id === 'spec-writer');
+  const staticProfile = repo.staticProfile || profileRepository(repo);
   const specifications = [];
   for (let i = 0; i < tasks.length; i++) {
     const task = tasks[i];
@@ -330,7 +388,24 @@ async function runSpecificationPipeline(repo, tasks, llmConfig = {}, progress = 
     const specification = await runAgent(
       namedAgent,
       specPrompt,
-      { mode: 'task-specification', taskId: task.id, title: task.title, summary: task.summary, requirements: task.requirements || [], acceptanceCriteria: task.checks || [], sourceFiles: task.sourceFiles || [], repository: { source: repo.source, sourceCommit: repo.sourceCommit, language: repo.language } },
+      {
+        mode: 'task-specification',
+        taskId: task.id,
+        title: task.title,
+        summary: task.summary,
+        requirements: task.requirements || [],
+        acceptanceCriteria: task.checks || [],
+        sourceFiles: task.sourceFiles || [],
+        repository: { source: repo.source, sourceCommit: repo.sourceCommit, language: repo.language },
+        manifest: staticProfile.manifest,
+        dependencyGraph: staticProfile.dependencyGraph,
+        testConventions: {
+          testRunner: staticProfile.testConventions?.testRunner,
+          testDirectory: staticProfile.testConventions?.testDirectory,
+          testFilePattern: staticProfile.testConventions?.testFilePattern
+        },
+        alreadyImplementedSymbols: (staticProfile.publicApi?.alreadyImplementedSymbols || []).slice(0, 50)
+      },
       () => ({ taskId: task.id, title: task.title, requirements: task.requirements || [task.summary], acceptanceCriteria: task.checks || [], implementationNotes: `Implement ${task.title} within the supplied repository context.` }),
       llmConfig,
       progress,
@@ -424,7 +499,12 @@ async function runBuildPipeline(repo, tasks, specifications, llmConfig = {}, pro
   const prompts = await loadActivePrompts();
   const get = id => agents.find(agent => agent.id === id);
   const prompt = id => prompts.find(item => item.agent_id === id);
-  const conventions = detectRepoConventions(repo);
+  const staticProfile = repo.staticProfile || profileRepository(repo);
+  const conventions = {
+    moduleSystem: staticProfile.manifest?.moduleSystem || detectRepoConventions(repo).moduleSystem,
+    testRunner: staticProfile.manifest?.testRunner || detectRepoConventions(repo).testRunner,
+    installedDependencies: staticProfile.dependencyGraph?.allowedTestDeps || detectRepoConventions(repo).installedDependencies
+  };
   const fileList = (repo.files || []).slice(0, 60);
 
   const codingRuns = [];
@@ -445,7 +525,7 @@ async function runBuildPipeline(repo, tasks, specifications, llmConfig = {}, pro
     let run = await runAgent(
       coderAgent,
       prompt('solution-coder'),
-      { mode: 'implementation', repository: repo.sourceCommit, repositoryLanguage: repo.language, moduleSystem: conventions.moduleSystem, testRunner: conventions.testRunner, installedDependencies: conventions.installedDependencies, fileList, repairFeedback, specification: spec, existingFiles },
+      { mode: 'implementation', repository: repo.sourceCommit, repositoryLanguage: repo.language, moduleSystem: conventions.moduleSystem, testRunner: conventions.testRunner, installedDependencies: conventions.installedDependencies, dependencyGraph: staticProfile.dependencyGraph, manifest: staticProfile.manifest, fileList, repairFeedback, specification: spec, existingFiles },
       () => ({ patches: [{ taskId: task.id, files: task.sourceFiles || [], status: 'GENERATED' }] }),
       llmConfig,
       progress,
@@ -490,7 +570,7 @@ async function runBuildPipeline(repo, tasks, specifications, llmConfig = {}, pro
     let run = await runAgent(
       testerAgent,
       prompt('test-designer'),
-      { mode: 'test-design', repository: repo.sourceCommit, repositoryLanguage: repo.language, moduleSystem: conventions.moduleSystem, testRunner: conventions.testRunner, installedDependencies: conventions.installedDependencies, fileList, repairFeedback, specification: spec, existingFiles, referenceSolutionHidden: true },
+      { mode: 'test-design', repository: repo.sourceCommit, repositoryLanguage: repo.language, moduleSystem: conventions.moduleSystem, testRunner: conventions.testRunner, installedDependencies: conventions.installedDependencies, dependencyGraph: staticProfile.dependencyGraph, testConventions: staticProfile.testConventions, manifest: staticProfile.manifest, fileList, repairFeedback, specification: spec, existingFiles, referenceSolutionHidden: true },
       () => ({ suites: [{ taskId: task.id, checks: task.checks || [], status: 'GENERATED' }] }),
       llmConfig,
       progress,

@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { query } = require('./db');
+const { profileRepository } = require('./repo-profiler');
 
 const exec = promisify(execFile);
 const ROOT = path.join(__dirname, '..');
@@ -77,7 +78,9 @@ async function intakeRepository(input = {}, runId) {
   await query('INSERT INTO repositories(repository_id, name, source_url, local_path) VALUES($1,$2,$3,$4) ON CONFLICT (repository_id) DO UPDATE SET name=EXCLUDED.name, source_url=EXCLUDED.source_url, local_path=EXCLUDED.local_path', [repositoryId, displayName, sourceUrl, sourceUrl ? localPath : requestedPath]);
   const snapshotId = 'snapshot-' + crypto.randomUUID().slice(0, 8);
   await query('INSERT INTO repository_snapshots(snapshot_id, repository_id, source_url, ref_name, source_commit_sha, local_path, language, test_commands, file_count) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)', [snapshotId, repositoryId, sourceUrl, ref, commit, localPath, language, JSON.stringify(testCommands), files.length]);
-  return { repositoryId, snapshotId, source: displayName, sourceUrl, path: localPath, sourcePath: sourceUrl || requestedPath, sourceCommit: commit, language, testCommands, files, tests: files.filter(f => /(^|\/)(test|tests|__tests__)\/|(\.test|\.spec)\./i.test(f)), baseline: 'pending' };
+  const tests = files.filter(f => /(^|\/)(test|tests|__tests__)\/|(\.test|\.spec)\./i.test(f));
+  const staticProfile = profileRepository({ path: localPath, source: displayName, language, files, tests });
+  return { repositoryId, snapshotId, source: displayName, sourceUrl, path: localPath, sourcePath: sourceUrl || requestedPath, sourceCommit: commit, language, testCommands, files, tests, staticProfile, baseline: 'pending' };
 }
 
 module.exports = { intakeRepository, detectEcosystem };
