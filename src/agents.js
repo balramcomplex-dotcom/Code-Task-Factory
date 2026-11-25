@@ -239,7 +239,7 @@ async function runAgent(agent, prompt, input, outputFactory, llmConfig, progress
     const cppRule = isCpp ? ' CRITICAL FOR C++: Implement the feature as a self-contained C++17 header file at specification.targetModule using standard C++17 headers and #include <json/json.h>. Define every class/function in specification.exportedSymbols inline (with header guards / #pragma once) so it compiles cleanly without modifying CMakeLists.txt.' : '';
     const additiveRule = ' CRITICAL SAFETY RULE: NEVER overwrite or truncate existing large repository files. Create the NEW self-contained feature module specified in specification.targetModule.';
     const repairRule = input.repairFeedback ? ` Previous validation failed with: ${input.repairFeedback}. Fix this exact issue.` : '';
-    prompt = { ...prompt, system_prompt: `${prompt.system_prompt} Return JSON with a files array. Every item must be {path,content}; content must be complete, syntactically valid source code.${additiveRule}${pyRule}${cppRule}${modRule}${depsRule}${repairRule}` };
+    prompt = { ...prompt, system_prompt: `${prompt.system_prompt} Return JSON with taskId equal to specification.taskId and a files array containing ONLY files for this task. Every item must be {path,content}; content must be complete, syntactically valid source code. Do not include tests, files for another task, commentary, markdown fences, or patch fragments.${additiveRule}${pyRule}${cppRule}${modRule}${depsRule}${repairRule}` };
   }
   if (agent?.id === 'test-designer' && input?.mode === 'test-design' && prompt) {
     const isJs = input.repositoryLanguage === 'javascript';
@@ -257,7 +257,7 @@ async function runAgent(agent, prompt, input, outputFactory, llmConfig, progress
     const cppRule = isCpp ? ' CRITICAL FOR C++: Do NOT use GoogleTest (<gtest/gtest.h>) or Catch2 unless listed in allowedTestDeps. Write a standalone C++17 test file at specification.testFile that includes <cassert>, <iostream>, <json/json.h>, and specification.targetModule, defines an int main() function with assert(...) checks covering referenceImplementation, and returns 0 on success.' : '';
     const newTestRule = ' Create a NEW dedicated, concise test file (under 120 lines, do NOT overwrite existing test files) that tests the new feature requirements independently. CRITICAL: Inspect referenceImplementation in the input and ensure every test call, argument list, return value assertion, and expected exception matches referenceImplementation 100% so the tests pass against referenceImplementation and fail when referenceImplementation is stashed or mutated.';
     const repairRule = input.repairFeedback ? ` Previous validation failed with: ${input.repairFeedback}. Fix this exact issue.` : '';
-    prompt = { ...prompt, system_prompt: `${prompt.system_prompt} Return JSON with "dependencyAnalysis" and "files" array. Every item in files must be {path,content}; content must be complete, syntactically valid test code.${depAnalysisRule}${newTestRule}${pyRule}${cppRule}${modRule}${runnerRule}${repairRule}` };
+    prompt = { ...prompt, system_prompt: `${prompt.system_prompt} Return JSON with taskId equal to specification.taskId, "dependencyAnalysis", and a "files" array containing ONLY tests for this task. Every item in files must be {path,content}; content must be complete, syntactically valid test code. Do not include implementation files, files for another task, commentary, markdown fences, or patch fragments.${depAnalysisRule}${newTestRule}${pyRule}${cppRule}${modRule}${runnerRule}${repairRule}` };
   }
   if (signal?.aborted) throw new Error('Execution cancelled by operator');
   const selectedProvider = provider(llmConfig); const started = Date.now();
@@ -522,7 +522,7 @@ function detectRepoConventions(repo) {
   return result;
 }
 
-async function runBuildPipeline(repo, tasks, specifications, llmConfig = {}, progress = () => {}, signal, repairFeedback = '') {
+async function runBuildPipeline(repo, tasks, specifications, llmConfig = {}, progress = () => {}, signal, onTaskOutput = async () => {}, repairFeedback = '') {
   const agents = await loadAgentDefinitions();
   const prompts = await loadActivePrompts();
   const get = id => agents.find(agent => agent.id === id);
@@ -583,6 +583,13 @@ async function runBuildPipeline(repo, tasks, specifications, llmConfig = {}, pro
     codingRuns.push(run);
     codingFiles.push(...checked.files);
     codingPatches.push({ taskId: task.id, output: run.output, files: checked.files });
+    await onTaskOutput({
+      phase: 'CODING',
+      task,
+      output: run.output,
+      files: checked.files,
+      errors: checked.errors || []
+    });
   }
 
   const testingRuns = [];
@@ -637,6 +644,13 @@ async function runBuildPipeline(repo, tasks, specifications, llmConfig = {}, pro
     testingRuns.push(run);
     testingFiles.push(...checked.files);
     testingSuites.push({ taskId: task.id, output: run.output, files: checked.files });
+    await onTaskOutput({
+      phase: 'TESTING',
+      task,
+      output: run.output,
+      files: checked.files,
+      errors: checked.errors || []
+    });
   }
 
   const coding = {

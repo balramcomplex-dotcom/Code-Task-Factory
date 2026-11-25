@@ -450,12 +450,14 @@ function pythonModuleName(relPath) {
     .replace(/\//g, '.');
 }
 
-function materializeAgentOutput(run, output, { protectPaths = new Set(), onPolicyFix = null, isTestBatch = false, redirectMap = new Map(), implFiles = [] } = {}) {
+function materializeAgentOutput(run, output, { protectPaths = new Set(), onPolicyFix = null, isTestBatch = false, redirectMap = new Map(), implFiles = [], returnReport = false } = {}) {
   const root = path.resolve(run.repository.path);
   const cjs = isCommonJsRepo(root);
   const testRunner = detectRepoTestRunner(root);
   const files = extractFileEntries(output);
   const written = [];
+  const skipped = [];
+  const skip = (filePath, reason) => skipped.push({ path: filePath, reason });
   for (const file of files) {
     let cleaned = file.path.startsWith(`${root}${path.sep}`) ? path.relative(root, file.path) : file.path.replace(/^\/+/, '');
     const looksLikeTestPath = /(^|\/)(tests?\/|__tests__\/|test_[^/]+\.py$)|(\.test|\.spec)\.(js|cjs|mjs|ts|tsx|py)$/i.test(cleaned);
@@ -463,12 +465,14 @@ function materializeAgentOutput(run, output, { protectPaths = new Set(), onPolic
       if (typeof onPolicyFix === 'function') {
         onPolicyFix(cleaned, ['skipped test file emitted by solution-coder so test-designer owns test paths']);
       }
+      skip(cleaned, 'test file emitted by solution-coder; test-designer owns test paths');
       continue;
     }
     if (isTestBatch && !looksLikeTestPath) {
       if (typeof onPolicyFix === 'function') {
         onPolicyFix(cleaned, ['skipped non-test source file emitted by test-designer so solution-coder owns implementation paths']);
       }
+      skip(cleaned, 'non-test source file emitted by test-designer; solution-coder owns implementation paths');
       continue;
     }
     if (isTestBatch && protectPaths.has(cleaned)) {
@@ -598,13 +602,15 @@ function materializeAgentOutput(run, output, { protectPaths = new Set(), onPolic
       if (typeof onPolicyFix === 'function') {
         onPolicyFix(path.relative(root, target), [`blocked invalid file from workspace (${syntaxCheck.error}) so sibling tasks stay unpoisoned`]);
       }
+      skip(path.relative(root, target), `syntax validation failed: ${syntaxCheck.error}`);
       continue;
     }
     content = syntaxCheck.content;
     fs.writeFileSync(target, content, 'utf8');
     written.push(path.relative(root, target));
   }
-  return [...new Set(written)];
+  const accepted = [...new Set(written)];
+  return returnReport ? { accepted, skipped, returned: files.length } : accepted;
 }
 
 function ensureArtifactChecksums(run) {
@@ -1121,18 +1127,27 @@ async function runBuildStage(runId, configuredLlm = {}) {
     const repairFeedback = initial.repairFeedback || '';
     const tasksToBuild = tasks.filter(t => t.status !== 'ACCEPTED');
     const buildTargets = tasksToBuild.length ? tasksToBuild : tasks;
-    const result = await runBuildPipeline(initial.repository, buildTargets, specifications, llmConfig, recordProgress, controller.signal, repairFeedback);
-    if (isCancelled(runId)) return getRun(runId);
 
-    await persistAgentRuns(runId, result.agents);
-
-    const templates = await loadTaskTemplates();
-    const templateById = new Map(templates.map(t => [t.id, t]));
-
-    // Remove stale generated test files ONLY for tasks being rebuilt (never touching original baseline tests or already-ACCEPTED tasks)
+    // Build outputs are materialized task-by-task. This keeps the UI and workspace
+    // truthful while the factory is still running instead of waiting for the
+    // complete coder + test-designer batch to finish.
     const originalTests = new Set(initial.repository.tests || []);
     const originalFiles = new Set(initial.repository.files || []);
     const repoRoot = path.resolve(initial.repository.path);
+    const policyFixEvents = [];
+    const taskRedirectMaps = new Map();
+    const onPolicyFix = (filePath, fixes) => {
+      const event = {
+        stage: 'POLICY_FIXER',
+        status: 'COMPLETED',
+        message: `Policy fixer (failure-default-v1) applied to ${filePath}: ${fixes.join('; ')}`
+      };
+      policyFixEvents.push(event);
+      updateRun(runId, run => pushEvent(run, event));
+    };
+
+    // Remove stale generated test files before any new task output is written.
+    // Never touch original baseline tests or already-accepted tasks.
     for (const prevTest of [...new Set(buildTargets.flatMap(t => t.testFiles || []))]) {
       if (originalTests.has(prevTest) || originalFiles.has(prevTest)) continue;
       if (!/((\.test|\.spec)\.(js|cjs|mjs|ts|py)|(^|\/)test_[^/]+\.py)$/i.test(prevTest)) continue;
@@ -1142,14 +1157,69 @@ async function runBuildStage(runId, configuredLlm = {}) {
       }
     }
 
-    const policyFixEvents = [];
-    const onPolicyFix = (filePath, fixes) => {
-      policyFixEvents.push({
-        stage: 'POLICY_FIXER',
-        status: 'COMPLETED',
-        message: `Policy fixer (failure-default-v1) applied to ${filePath}: ${fixes.join('; ')}`
+    const onTaskOutput = async ({ phase, task, output, files, errors = [] }) => {
+      const isTestBatch = phase === 'TESTING';
+      const redirectMap = taskRedirectMaps.get(task.id) || new Map();
+      taskRedirectMaps.set(task.id, redirectMap);
+      const report = materializeAgentOutput(
+        initial,
+        output,
+        {
+          protectPaths: originalFiles,
+          onPolicyFix,
+          isTestBatch,
+          redirectMap,
+          implFiles: (getRun(runId)?.tasks || []).find(item => item.id === task.id)?.implementationFiles || [],
+          returnReport: true
+        }
+      );
+      const accepted = report.accepted || [];
+      const skipped = report.skipped || [];
+      updateRun(runId, run => {
+        const current = run.tasks.find(item => item.id === task.id) || task;
+        const next = {
+          ...current,
+          implementationFiles: phase === 'CODING'
+            ? [...new Set([...(current.implementationFiles || []), ...accepted])]
+            : (current.implementationFiles || []),
+          testFiles: phase === 'TESTING'
+            ? [...new Set([...(current.testFiles || []), ...accepted])]
+            : (current.testFiles || []),
+          buildOutputs: {
+            ...(current.buildOutputs || {}),
+            [phase.toLowerCase()]: {
+              returnedFiles: files.map(file => file.path),
+              acceptedFiles: accepted,
+              skippedFiles: skipped,
+              errors,
+              output
+            }
+          },
+          status: phase === 'CODING' ? 'CODING' : 'TESTING'
+        };
+        run.tasks = run.tasks.map(item => item.id === task.id ? next : item);
+        pushEvent(run, {
+          stage: phase,
+          status: 'COMPLETED',
+          taskId: task.id,
+          message: `${phase === 'CODING' ? 'Solution Coder' : 'Test Designer'} materialized ${accepted.length} file(s) for ${task.displayId || task.id}${skipped.length ? `; skipped ${skipped.length}: ${skipped.map(item => `${item.path} (${item.reason})`).join(' | ')}` : ''}`,
+          details: {
+            returned: report.returned,
+            accepted: accepted.length,
+            skipped: skipped.length,
+            skippedFiles: skipped
+          }
+        });
       });
     };
+
+    const result = await runBuildPipeline(initial.repository, buildTargets, specifications, llmConfig, recordProgress, controller.signal, onTaskOutput, repairFeedback);
+    if (isCancelled(runId)) return getRun(runId);
+
+    await persistAgentRuns(runId, result.agents);
+
+    const templates = await loadTaskTemplates();
+    const templateById = new Map(templates.map(t => [t.id, t]));
 
     const updatedTasks = [];
     const missingFiles = [];
@@ -1183,8 +1253,15 @@ async function runBuildStage(runId, configuredLlm = {}) {
 
         // Materialize strictly per-task so each task owns ONLY its own implementationFiles and testFiles
         const taskRedirectMap = new Map();
-        const taskImplFiles = materializeAgentOutput(initial, implementation?.output || implementation, { protectPaths: originalFiles, onPolicyFix, redirectMap: taskRedirectMap });
-        const taskTestFiles = materializeAgentOutput(initial, tests?.output || tests, { protectPaths: originalFiles, onPolicyFix, isTestBatch: true, redirectMap: taskRedirectMap, implFiles: taskImplFiles });
+        const liveTask = getRun(runId)?.tasks?.find(item => item.id === task.id);
+        const liveCoding = liveTask?.buildOutputs?.coding;
+        const liveTesting = liveTask?.buildOutputs?.testing;
+        const taskImplFiles = liveCoding
+          ? (liveCoding.acceptedFiles || [])
+          : materializeAgentOutput(initial, implementation?.output || implementation, { protectPaths: originalFiles, onPolicyFix, redirectMap: taskRedirectMap });
+        const taskTestFiles = liveTesting
+          ? (liveTesting.acceptedFiles || [])
+          : materializeAgentOutput(initial, tests?.output || tests, { protectPaths: originalFiles, onPolicyFix, isTestBatch: true, redirectMap: taskRedirectMap, implFiles: taskImplFiles });
 
         const taskArtifacts = [];
         for (const [name, value] of [
@@ -1207,6 +1284,7 @@ async function runBuildStage(runId, configuredLlm = {}) {
           ...task,
           implementationFiles: taskImplFiles,
           testFiles: taskTestFiles,
+          buildOutputs: liveTask?.buildOutputs || task.buildOutputs,
           artifacts: taskArtifacts,
           status: taskImplFiles.length ? 'TESTING' : 'REPAIR_PENDING'
         });
@@ -1240,13 +1318,22 @@ async function runBuildStage(runId, configuredLlm = {}) {
     });
 
     if (missingFiles.length) {
+      const materialization = updatedTasks
+        .filter(task => missingFiles.includes(task.id))
+        .map(task => ({
+          taskId: task.id,
+          returnedFiles: task.buildOutputs?.coding?.returnedFiles || [],
+          acceptedFiles: task.buildOutputs?.coding?.acceptedFiles || [],
+          skippedFiles: task.buildOutputs?.coding?.skippedFiles || [],
+          errors: task.buildOutputs?.coding?.errors || []
+        }));
       return emitBlocker(runId, {
         station: 'BUILD',
         code: 'EMPTY_IMPLEMENTATION',
         policyRule: 'failure-default-v1 (missingImplementation -> REPAIR_PENDING)',
         title: 'Solution Coder Returned No Materialized Files',
-        cause: `No repository implementation files were written for: ${missingFiles.join(', ')}.`,
-        logs: JSON.stringify(result.coding?.output || {}, null, 2).slice(0, 2000),
+        cause: `The coder returned ${materialization.reduce((sum, item) => sum + item.returnedFiles.length, 0)} file(s), but no accepted implementation files remained for: ${missingFiles.join(', ')}. Inspect the per-file skip reasons below.`,
+        logs: JSON.stringify({ materialization }, null, 2).slice(0, 6000),
         allowedActions: ['RETRY_STAGE', 'RESTART_FROM_SPECIFY', 'DISMISS_ALERT']
       });
     }
