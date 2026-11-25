@@ -181,7 +181,8 @@ const state = {
     model: 'local-deterministic',
     endpoint: 'http://127.0.0.1:11434',
     apiKey: '',
-    targetAccepted: 5
+    targetAccepted: 5,
+    track: 'local'
   },
   eventSource: null,
   pollTimer: null,
@@ -539,8 +540,8 @@ function renderIntake(run) {
         </div>
         <div class="field">
           <label for="inTargetAccepted">Target tasks</label>
-          <input id="inTargetAccepted" type="number" min="1" max="100" step="1" value="${Number(f.targetAccepted) || 5}" aria-describedby="inTargetAcceptedHelp">
-          <small id="inTargetAcceptedHelp">Default: 5. Choose how many approved tasks the factory should build.</small>
+          <input id="inTargetAccepted" type="number" min="1" max="100" step="1" value="${Number(f.targetAccepted) || 5}" aria-describedby="inTargetAcceptedHelp" ${f.track === 'track1' ? 'disabled' : ''}>
+          <small id="inTargetAcceptedHelp">${f.track === 'track1' ? 'Track 1 fixes the output to five selected tasks.' : 'Default: 5. Choose how many approved tasks the factory should build.'}</small>
         </div>
         <div class="policy-pills">
           <span class="pill">${escapeHtml(readyText)}</span>
@@ -1651,6 +1652,7 @@ function bindStageEvents() {
       state.intakeForm.localPath = preset.localPath;
       state.intakeForm.repositoryUrl = preset.repositoryUrl;
       state.intakeForm.ref = preset.ref;
+      state.intakeForm.track = preset.id === 'fixture' ? 'local' : 'track1';
       if (preset.id !== 'fixture' && state.intakeForm.provider === 'local-contract' && state.providerStatus?.ollama?.available) {
         state.intakeForm.provider = 'ollama';
         state.intakeForm.model = state.providerStatus.ollama.model || 'qwen2.5-coder:7b';
@@ -1673,7 +1675,10 @@ function bindStageEvents() {
       if (endIn) endIn.disabled = false;
     }
   });
-  $('#inGitUrl')?.addEventListener('input', e => { state.intakeForm.repositoryUrl = e.target.value; });
+  $('#inGitUrl')?.addEventListener('input', e => {
+    state.intakeForm.repositoryUrl = e.target.value;
+    state.intakeForm.track = /github\.com\/(pallets\/click|colinhacks\/zod|open-source-parsers\/jsoncpp)(?:\.git)?\/?$/i.test(e.target.value.trim()) ? 'track1' : 'local';
+  });
   $('#inRef')?.addEventListener('input', e => { state.intakeForm.ref = e.target.value; });
   $('#inProvider')?.addEventListener('change', e => {
     const prov = e.target.value;
@@ -1827,6 +1832,7 @@ async function handleStartRun() {
       repository_url: f.repositoryUrl.trim() || undefined,
       local_path: f.repositoryUrl.trim() ? undefined : (f.localPath.trim() || 'fixture-repo'),
       ref: f.ref.trim() || 'main',
+      track: f.track,
       targetAccepted: Math.max(1, Math.min(100, Number.parseInt(f.targetAccepted, 10) || 5)),
       executionMode: state.executionMode,
       llm: {
