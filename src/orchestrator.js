@@ -864,7 +864,11 @@ async function runDiscoveryStage(runId, configuredLlm = {}) {
     }
 
     if (isCancelled(runId)) return getRun(runId);
-    if (initial.track === 'track1') assertDistinctTrack1Proposals(proposals, 5);
+    if (initial.track === 'track1') {
+      assertDistinctTrack1Proposals(proposals, 5);
+      // Five is the maximum discovery set, not a minimum gate.
+      proposals = proposals.slice(0, 5);
+    }
 
     const agents = [result.analyst, result.planner].filter(Boolean);
     await persistAgentRuns(runId, agents);

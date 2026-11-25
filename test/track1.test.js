@@ -14,8 +14,9 @@ test('Track 1 rejects local paths and short base commits', () => {
   assert.throws(() => validateTrack1Snapshot({ sourceUrl: 'https://github.com/pallets/click', language: 'python' }, 'deadbeef'), /full 40-character/);
 });
 
-test('Track 1 requires five distinct proposals', () => {
+test('Track 1 accepts fewer than five distinct proposals and validates uniqueness', () => {
   const proposals = Array.from({ length: 5 }, (_, index) => ({ title: `Feature ${index + 1}`, summary: `Distinct behaviour ${index + 1}` }));
   assert.equal(assertDistinctTrack1Proposals(proposals), true);
-  assert.throws(() => assertDistinctTrack1Proposals(proposals.slice(0, 4)), /requires 5 distinct/);
+  assert.equal(assertDistinctTrack1Proposals(proposals.slice(0, 4)), true);
+  assert.throws(() => assertDistinctTrack1Proposals([...proposals, { title: 'Feature 1', summary: 'Distinct behaviour 1' }]), /not substantively distinct/);
 });

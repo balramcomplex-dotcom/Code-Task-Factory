@@ -47,8 +47,7 @@ function normalizeTaskText(task) {
 
 function assertDistinctTrack1Proposals(proposals, required = 5) {
   const items = Array.isArray(proposals) ? proposals : [];
-  if (items.length < required) throw new Error(`Track 1 requires ${required} distinct proposals; received ${items.length}.`);
-  if (new Set(items.map(normalizeTaskText)).size < required) throw new Error('Track 1 proposals are not substantively distinct; regenerate proposals with different behaviour, rules, or interactions.');
+  if (new Set(items.map(normalizeTaskText)).size !== items.length) throw new Error('Track 1 proposals are not substantively distinct; regenerate proposals with different behaviour, rules, or interactions.');
   return true;
 }
 
