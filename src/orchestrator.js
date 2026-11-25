@@ -1563,6 +1563,7 @@ async function runValidateStage(runId) {
     run.activeBlocker = null;
     run.tasks = (run.tasks || []).map(t => ({
       ...t,
+      status: ['ACCEPTED', 'VALIDATED'].includes(t.status) ? t.status : 'VALIDATING',
       validation: { status: 'RUNNING', checks: [] },
       pipeline: { ...(t.pipeline || {}), validation: { status: 'RUNNING' } }
     }));
