@@ -45,6 +45,47 @@ async function loadActivePrompts() {
   return result.rows;
 }
 
+// UI state is persisted in runs.json while durable execution state is stored in
+// Postgres. Older runs (or runs restored after a database reset) can therefore
+// exist in the UI without their factory_runs parent. Reconcile that parent
+// before inserting child artifacts/agent records so the FK failure is handled
+// deterministically instead of surfacing as an opaque artifacts error.
+async function ensureFactoryRun(run) {
+  if (!run?.id) throw new Error('Cannot persist run artifacts without a run id');
+  const existing = await query('SELECT run_id FROM factory_runs WHERE run_id=$1', [run.id]);
+  if (existing.rows[0]) return existing.rows[0].run_id;
+
+  const state = await query("SELECT state_id FROM state_definitions WHERE entity_type='task' AND name='PROPOSED' LIMIT 1");
+  if (!state.rows[0]) throw new Error(`Cannot restore ${run.id}: task state PROPOSED is not configured`);
+
+  await query(
+    'INSERT INTO factory_runs(run_id, repository_id, state_id, policy_id, validation_profile_id, config_json) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT (run_id) DO NOTHING',
+    [
+      run.id,
+      run.repository?.repositoryId || null,
+      state.rows[0].state_id,
+      run.policyId || null,
+      run.validationProfileId || null,
+      JSON.stringify({
+        executionMode: run.executionMode || 'auto_pilot',
+        track: run.track || 'local',
+        llm: {
+          provider: run.llm?.provider || null,
+          model: run.llm?.model || null,
+          endpoint: run.llm?.endpoint || null,
+          numCtx: run.llm?.numCtx || null,
+          numPredict: run.llm?.numPredict || null
+        },
+        restoredFromUiState: true
+      })
+    ]
+  );
+
+  const restored = await query('SELECT run_id FROM factory_runs WHERE run_id=$1', [run.id]);
+  if (!restored.rows[0]) throw new Error(`Unable to restore database record for ${run.id}`);
+  return restored.rows[0].run_id;
+}
+
 async function persistAgentRuns(runId, agentRuns) {
   for (const agentRun of agentRuns) {
     const input = writeAgentArtifact(runId, agentRun.traceId, 'input', agentRun.input);
@@ -92,4 +133,4 @@ async function persistPackageRecords(run, tasks) {
   for (const task of tasks) await query('INSERT INTO task_packages(package_id, task_id, manifest_artifact_id, package_artifact_id, status) VALUES($1,$2,$3,$4,$5) ON CONFLICT (package_id) DO NOTHING', [`package-${run.id}-${task.id}`, `${run.id}:${task.id}`, artifactIds.find((_, index) => records[index]?.path?.endsWith('/manifest.json')) || null, artifactIds.find((_, index) => records[index]?.path === run.package?.path) || artifactIds[artifactIds.length - 1], 'EXPORTED']);
 }
 
-module.exports = { loadPolicyBundle, loadTaskTemplates, loadValidationChecks, loadTaskStates, loadAgentDefinitions, loadActivePrompts, persistAgentRuns, persistTaskCandidates, persistDiscoveryProposals, loadDiscoveryProposals, persistTaskSpecifications, persistPackageRecords };
+module.exports = { loadPolicyBundle, loadTaskTemplates, loadValidationChecks, loadTaskStates, loadAgentDefinitions, loadActivePrompts, ensureFactoryRun, persistAgentRuns, persistTaskCandidates, persistDiscoveryProposals, loadDiscoveryProposals, persistTaskSpecifications, persistPackageRecords };

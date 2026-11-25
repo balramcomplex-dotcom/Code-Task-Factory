@@ -996,6 +996,32 @@ button, input, select { font-family: inherit; }
   box-shadow: 0 28px 80px rgba(20, 28, 24, 0.35);
   padding: 24px;
 }
+.modal-run-id {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 28px;
+  padding: 4px 6px 4px 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-soft);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.modal-run-id > span {
+  font: 700 9px var(--mono);
+  letter-spacing: 0.08em;
+}
+.modal-run-id code {
+  color: var(--ink);
+  font: 700 11px var(--mono);
+}
+.modal-run-id .btn-copy-mini {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 6px;
+}
 .alert-split {
   display: grid;
   grid-template-columns: minmax(0, 1.15fr) minmax(320px, 0.85fr);

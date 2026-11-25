@@ -194,13 +194,15 @@ async function runDynamicTaskValidation(runId, task, profile, repository, onGate
   // 1. Baseline Integrity
   const baselineCmd = repository.baseline?.command || (isPython ? 'python -m pytest -x -q' : 'npm test');
   const [baseBin, ...baseArgs] = baselineCmd.split(/\s+/);
-  const runJsBaselineCheck = checkName => {
+  const runJsBaselineCheck = (checkName, ignoredTests = []) => {
     const localVitest = path.join(repoPath, 'node_modules', '.bin', 'vitest');
+    const excludeArgs = ignoredTests.flatMap(file => ['--exclude', file]);
     if (fs.existsSync(localVitest)) {
-      return execShellCheck(checkName, localVitest, ['run', '--no-typecheck'], repoPath, 0, timeout);
+      return execShellCheck(checkName, localVitest, ['run', '--no-typecheck', ...excludeArgs], repoPath, 0, timeout);
     }
     if (baseBin === 'pnpm') {
-      return execShellCheck(checkName, 'sh', ['-c', 'pnpm --config.package-manager-strict=false test || npx -y pnpm@9 --config.package-manager-strict=false test'], repoPath, 0, timeout);
+      const excludes = ignoredTests.map(file => ` --exclude ${JSON.stringify(file)}`).join('');
+      return execShellCheck(checkName, 'sh', ['-c', `pnpm --config.package-manager-strict=false vitest run --no-typecheck${excludes} || npx -y pnpm@9 vitest run --no-typecheck${excludes}`], repoPath, 0, timeout);
     }
     return execShellCheck(checkName, baseBin, baseArgs, repoPath, 0, timeout);
   };
@@ -224,7 +226,7 @@ async function runDynamicTaskValidation(runId, task, profile, repository, onGate
       durationMs: repository.baseline.durationMs || 0
     });
   } else {
-    pushCheck(await runJsBaselineCheck('baseline_integrity'));
+    pushCheck(await runJsBaselineCheck('baseline_integrity', allIgnoreTests));
   }
 
   const runner = isPython && pyVenvBin
@@ -280,7 +282,7 @@ async function runDynamicTaskValidation(runId, task, profile, repository, onGate
     const regCheck = await execShellCheck('regression_safety', 'sh', ['-c', baselineCmd], repoPath, 0, timeout);
     pushCheck(regCheck);
   } else {
-    const regCheck = await runJsBaselineCheck('regression_safety');
+    const regCheck = await runJsBaselineCheck('regression_safety', allIgnoreTests);
     pushCheck(regCheck);
   }
 

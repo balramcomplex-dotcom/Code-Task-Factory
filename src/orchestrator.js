@@ -12,6 +12,7 @@ const {
 const {
   loadPolicyBundle,
   loadTaskTemplates,
+  ensureFactoryRun,
   persistAgentRuns,
   persistTaskCandidates,
   persistDiscoveryProposals,
@@ -75,7 +76,9 @@ function readRawRuns() {
 }
 
 function writeRawRuns(runs) {
-  fs.writeFileSync(RUNS_FILE, JSON.stringify(runs, null, 2));
+  const tempFile = `${RUNS_FILE}.${process.pid}.tmp`;
+  fs.writeFileSync(tempFile, JSON.stringify(runs, null, 2));
+  fs.renameSync(tempFile, RUNS_FILE);
 }
 
 function updateRun(runId, mutator) {
@@ -120,7 +123,8 @@ function createBlocker({
   exitCode = null,
   logs = '',
   taskId = null,
-  allowedActions = ['RETRY_STAGE', 'DISMISS_ALERT']
+  allowedActions = ['RETRY_STAGE', 'DISMISS_ALERT'],
+  handoff = null
 }) {
   return {
     id: `alert-${Date.now().toString(36)}-${crypto.randomBytes(2).toString('hex')}`,
@@ -136,6 +140,7 @@ function createBlocker({
     logs: String(logs || '').slice(-4000),
     taskId,
     allowedActions,
+    ...(handoff ? { handoff } : {}),
     dismissed: false
   };
 }
@@ -810,6 +815,7 @@ async function startRun(input = {}) {
 async function runDiscoveryStage(runId, configuredLlm = {}) {
   const initial = getRun(runId);
   if (!initial || isCancelled(runId)) return initial;
+  await ensureFactoryRun(initial);
   const controller = new AbortController();
   activeControllers.set(runId, controller);
 
@@ -975,6 +981,96 @@ async function decideProposals(runId, decisions = []) {
       status: run.status,
       message: `${decisions.length} proposal decision(s) recorded; ${approved.length} task(s) queued`
     });
+  });
+}
+
+// Accept proposals produced by an external interactive operator and place
+// them into the same human-approval surface as built-in discovery.
+async function seedOperatorProposals(runId, proposals = [], analysis = null) {
+  const existing = getRun(runId);
+  if (!existing) throw new Error('Run not found');
+  if (!['READY', 'RUNNING', 'DISCOVERY', 'AWAITING_APPROVAL'].includes(existing.status) && existing.stage !== 'INTAKE') {
+    throw new Error(`Run ${runId} is not at the proposal handoff point`);
+  }
+  const normalized = proposals.map((proposal, index) => ({
+    id: proposal.id || `operator-proposal-${index + 1}`,
+    taskId: proposal.taskId || null,
+    family: proposal.family || 'Enhancement',
+    difficulty: proposal.difficulty || 'medium',
+    title: proposal.title,
+    summary: proposal.summary || proposal.description || '',
+    requirements: proposal.requirements || [],
+    checks: proposal.checks || proposal.acceptanceCriteria || [],
+    rationale: proposal.rationale || 'Repository-grounded proposal produced by the external operator.',
+    sourceFiles: proposal.sourceFiles || [],
+    state: 'PROPOSED',
+    source: 'operator'
+  }));
+  if (!normalized.length) throw new Error('At least one proposal is required');
+  await ensureFactoryRun(existing);
+  await persistDiscoveryProposals(runId, normalized);
+  return updateRun(runId, run => {
+    run.repositoryProfile = analysis || run.repositoryProfile;
+    run.proposals = normalized;
+    run.candidates = normalized.length;
+    run.status = 'AWAITING_APPROVAL';
+    run.stage = 'AWAITING_APPROVAL';
+    run.currentStation = 'DISCOVERY';
+    pushEvent(run, { stage: 'DISCOVERY', status: 'AWAITING_APPROVAL', message: `${normalized.length} operator proposals ready for review` });
+  });
+}
+
+async function seedOperatorBuild(runId, bundles = []) {
+  const existing = getRun(runId);
+  if (!existing) throw new Error('Run not found');
+  if (!['BUILD', 'BLOCKED', 'READY_FOR_CODING'].includes(existing.currentStation) && existing.stage !== 'BUILD') {
+    throw new Error(`Run ${runId} is not at the build handoff point`);
+  }
+  const root = path.resolve(existing.repository?.path || '');
+  if (!root || !fs.existsSync(root)) throw new Error('Run workspace is not available');
+  const taskMap = new Map((existing.tasks || []).map(task => [task.id, task]));
+  const written = [];
+  for (const bundle of bundles) {
+    const task = taskMap.get(bundle.taskId);
+    if (!task) throw new Error(`Task not found: ${bundle.taskId}`);
+    const writeFiles = (files, kind) => {
+      for (const file of files || []) {
+        if (!file || typeof file.path !== 'string' || typeof file.content !== 'string') throw new Error(`Invalid ${kind} file for ${bundle.taskId}`);
+        const target = path.resolve(root, file.path);
+        if (!(target === root || target.startsWith(`${root}${path.sep}`))) throw new Error(`Unsafe generated path: ${file.path}`);
+        if ((existing.repository.files || []).includes(path.relative(root, target))) throw new Error(`Generated file would overwrite baseline file: ${file.path}`);
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        fs.writeFileSync(target, file.content, 'utf8');
+        written.push({ taskId: bundle.taskId, kind, path: path.relative(root, target) });
+      }
+    };
+    writeFiles(bundle.implementationFiles, 'implementation');
+    writeFiles(bundle.testFiles, 'test');
+  }
+  const missing = (existing.tasks || []).filter(task => {
+    const files = written.filter(file => file.taskId === task.id);
+    return !files.some(file => file.kind === 'implementation') || !files.some(file => file.kind === 'test');
+  }).map(task => task.displayId || task.id);
+  if (missing.length) throw new Error(`Operator build is missing complete implementation/test bundles for: ${missing.join(', ')}`);
+  await compileOrBuildRepository(existing.repository, message => {
+    updateRun(runId, run => pushEvent(run, { stage: 'COMPILE_BUILD', status: 'COMPLETED', message }));
+  });
+  return updateRun(runId, run => {
+    run.tasks = run.tasks.map(task => {
+      const taskFiles = written.filter(file => file.taskId === task.id);
+      return {
+        ...task,
+        implementationFiles: taskFiles.filter(file => file.kind === 'implementation').map(file => file.path),
+        testFiles: taskFiles.filter(file => file.kind === 'test').map(file => file.path),
+        status: 'TESTING',
+        buildOutputs: { ...(task.buildOutputs || {}), operator: { written: taskFiles } }
+      };
+    });
+    run.status = 'BUILD_READY';
+    run.stage = 'TESTING';
+    run.currentStation = 'BUILD';
+    run.activeBlocker = null;
+    pushEvent(run, { stage: 'BUILD', status: 'COMPLETED', message: `Operator materialized complete bundles for ${run.tasks.length} task(s)` });
   });
 }
 
@@ -1334,14 +1430,31 @@ async function runBuildStage(runId, configuredLlm = {}) {
           skippedFiles: task.buildOutputs?.coding?.skippedFiles || [],
           errors: task.buildOutputs?.coding?.errors || []
         }));
+      const isDeterministicRoute = resolvedProvider === 'local-contract';
       return emitBlocker(runId, {
         station: 'BUILD',
-        code: 'EMPTY_IMPLEMENTATION',
-        policyRule: 'failure-default-v1 (missingImplementation -> REPAIR_PENDING)',
-        title: 'Solution Coder Returned No Materialized Files',
-        cause: `The coder returned ${materialization.reduce((sum, item) => sum + item.returnedFiles.length, 0)} file(s), but no accepted implementation files remained for: ${missingFiles.join(', ')}. Inspect the per-file skip reasons below.`,
+        code: isDeterministicRoute ? 'OPERATOR_HANDOFF_REQUIRED' : 'EMPTY_IMPLEMENTATION',
+        policyRule: isDeterministicRoute
+          ? 'operator-handoff-v1 (local-deterministic-empty -> OPERATOR_HANDOFF_REQUIRED)'
+          : 'failure-default-v1 (missingImplementation -> REPAIR_PENDING)',
+        title: isDeterministicRoute
+          ? 'Operator Build Handoff Required'
+          : 'Solution Coder Returned No Materialized Files',
+        cause: isDeterministicRoute
+          ? `The local deterministic route returned no repository files for: ${missingFiles.join(', ')}. This route does not invent implementation code; provide complete implementation/test bundles through the operator handoff before validation can continue.`
+          : `The coder returned ${materialization.reduce((sum, item) => sum + item.returnedFiles.length, 0)} file(s), but no accepted implementation files remained for: ${missingFiles.join(', ')}. Inspect the per-file skip reasons below.`,
         logs: JSON.stringify({ materialization }, null, 2).slice(0, 6000),
-        allowedActions: ['RETRY_STAGE', 'RESTART_FROM_SPECIFY', 'DISMISS_ALERT']
+        allowedActions: isDeterministicRoute
+          ? ['DISMISS_ALERT']
+          : ['RETRY_STAGE', 'RESTART_FROM_SPECIFY', 'DISMISS_ALERT'],
+        ...(isDeterministicRoute ? {
+          handoff: {
+            method: 'POST',
+            endpoint: `/api/v1/factory-runs/${runId}/build/operator`,
+            body: '{ "bundles": [{ "taskId": "TASK-001", "implementationFiles": [], "testFiles": [] }] }',
+            instruction: 'Submit one complete implementationFiles/testFiles bundle for every approved task. The handoff writes files into this run workspace, compiles the repository, and resumes at Testing.'
+          }
+        } : {})
       });
     }
 
@@ -1687,6 +1800,9 @@ async function handleStageFailure(runId, station, error, options = {}) {
 // ============================================================================
 
 async function runStageById(runId, stationId, llmOverride = {}) {
+  // Keep the database parent in sync with the UI run record before any stage
+  // writes artifacts, candidates, specifications, or packages.
+  await ensureFactoryRun(getRun(runId));
   switch (stationId) {
     case 'DISCOVERY': return runDiscoveryStage(runId, llmOverride);
     case 'SPECIFY': return runSpecifyStage(runId, llmOverride);
@@ -1926,6 +2042,8 @@ module.exports = {
   getRun,
   startRun,
   decideProposals,
+  seedOperatorProposals,
+  seedOperatorBuild,
   advance,
   setExecutionMode,
   recover,

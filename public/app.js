@@ -15,6 +15,10 @@ function escapeHtml(value) {
 
 const COPY_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>';
 const CHECK_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>';
+function renderModalRunId(run) {
+  if (!run?.id) return '';
+  return `<span class="modal-run-id"><span>RUN ID</span><code>${escapeHtml(run.id)}</code><button type="button" class="btn-copy-mini" data-copy-run-id="${escapeHtml(run.id)}" title="Copy Run ID" aria-label="Copy Run ID">${COPY_SVG}</button></span>`;
+}
 const SOUND_ON_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path></svg>';
 const SOUND_OFF_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><line x1="22" y1="9" x2="16" y2="15"></line><line x1="16" y1="9" x2="22" y2="15"></line></svg>';
 
@@ -151,10 +155,10 @@ const REPO_PRESETS = [
 
 const GATES = [
   { id: 'baseline_integrity', label: 'Baseline', title: 'Baseline Integrity', desc: 'Repository passes existing tests before evaluation.' },
-  { id: 'feature_discrimination', label: 'Discrim.', title: 'Feature Discrimination', desc: 'Independent tests FAIL against unmodified baseline.' },
+  { id: 'feature_discrimination', label: 'Discrim.', title: 'Feature Discrimination', desc: 'Expected result: independent tests FAIL against the unmodified baseline.', expected: 'non-zero exit is a PASS' },
   { id: 'reference_solvability', label: 'Reference', title: 'Reference Solvability', desc: 'Independent tests PASS against reference implementation.' },
   { id: 'regression_safety', label: 'Regression', title: 'Regression Safety', desc: 'Existing repository test suite stays green.' },
-  { id: 'mutation_sensitivity', label: 'Mutation', title: 'Mutation Sensitivity', desc: 'Independent tests FAIL against intentionally broken mutant.' },
+  { id: 'mutation_sensitivity', label: 'Mutation', title: 'Mutation Sensitivity', desc: 'Expected result: independent tests FAIL against the intentionally broken mutant.', expected: 'non-zero exit is a PASS' },
   { id: 'harbor_oracle', label: 'Oracle', title: 'Harbor Oracle', desc: 'Isolated non-root, no-network Docker container verification.' }
 ];
 
@@ -1428,6 +1432,7 @@ function renderAlertModal() {
         <div class="alert-top">
           <span class="alert-badge">⚠ ORCHESTRATOR ${escapeHtml(blocker.severity || 'BLOCKED')} · ${escapeHtml(blocker.station)}</span>
           <div style="display:flex;align-items:center;gap:10px;">
+            ${renderModalRunId(run)}
             <code style="font-size:11px;color:var(--muted);">${escapeHtml(blocker.policyRule || 'failure-default-v1')}</code>
             <button type="button" class="icon-btn" data-recover="DISMISS_ALERT" title="Close popup" aria-label="Close popup">×</button>
           </div>
@@ -1444,6 +1449,13 @@ function renderAlertModal() {
             ${blocker.command || blocker.logs ? `
               <span class="card-kicker">DIAGNOSTIC LOGS</span>
               ${renderCodeEditor([blocker.command ? `$ ${blocker.command}` : '', blocker.logs].filter(Boolean).join('\n\n'), { lang: 'js', label: 'diagnostic log' })}
+            ` : ''}
+            ${blocker.handoff ? `
+              <div class="operator-handoff" style="margin-top:16px;padding:14px;border:1px solid var(--border);border-radius:12px;background:var(--surface-muted,#f5f7f4);">
+                <span class="card-kicker">OPERATOR HANDOFF</span>
+                <p style="margin:8px 0 10px;color:var(--muted);">${escapeHtml(blocker.handoff.instruction || 'Provide complete implementation and test bundles for this run.')}</p>
+                <code style="display:block;white-space:pre-wrap;overflow-wrap:anywhere;font:500 11px var(--mono);color:var(--ink);">${escapeHtml(`${blocker.handoff.method || 'POST'} ${blocker.handoff.endpoint || ''}\n${blocker.handoff.body || ''}`)}</code>
+              </div>
             ` : ''}
           </div>
           <aside class="alert-advisor${isDiagnosing ? ' is-analyzing' : ''}">
@@ -1594,6 +1606,7 @@ function renderProgressModal() {
         <div class="alert-top">
           <span class="alert-badge" style="background:rgba(217,119,87,0.14);color:var(--coral);border-color:rgba(217,119,87,0.35);">⟳ ${escapeHtml(subtitle)} · ${escapeHtml(station || 'INTAKE')}</span>
           <div style="display:flex;align-items:center;gap:10px;">
+            ${renderModalRunId(run)}
             <span class="pill pass">${percent}% Complete</span>
             <button type="button" class="icon-btn" data-minimize-progress="1" title="Minimize to Telemetry" aria-label="Minimize to Telemetry">×</button>
           </div>
@@ -1994,7 +2007,10 @@ function openCancelConfirmModal(run) {
     <section class="alert-card" style="width:min(480px,94vw);">
       <div class="alert-top">
         <span class="alert-badge">⚠ KILL SWITCH · ${escapeHtml(run.machine?.currentStation || run.stage || 'RUNNING')}</span>
-        <button type="button" class="icon-btn" data-close-confirm aria-label="Close">×</button>
+        <div style="display:flex;align-items:center;gap:10px;">
+          ${renderModalRunId(run)}
+          <button type="button" class="icon-btn" data-close-confirm aria-label="Close">×</button>
+        </div>
       </div>
       <h2>Cancel Active Factory Run?</h2>
       <p class="alert-cause">This will immediately abort <code>${escapeHtml(run.id)}</code> and stop the active agent/worker. Any in-progress stage will be marked <strong>CANCELLED</strong>.</p>
@@ -2088,6 +2104,14 @@ $('#drawerCloseBtn').onclick = () => {
   setTimeout(positionStepperSlider, 300);
 };
 document.addEventListener('click', e => {
+  const runIdBtn = e.target.closest('[data-copy-run-id]');
+  if (runIdBtn) {
+    e.preventDefault();
+    e.stopPropagation();
+    navigator.clipboard?.writeText(runIdBtn.dataset.copyRunId || '');
+    flashCopied(runIdBtn);
+    return;
+  }
   const btn = e.target.closest('[data-copy-code]');
   if (!btn) return;
   const pre = btn.closest('.code-editor')?.querySelector('.code-box');

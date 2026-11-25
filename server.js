@@ -81,6 +81,18 @@ async function route(req, res) {
     return json(res, 200, await orchestrator.decideProposals(proposalDecisionMatch[1], input.decisions || []));
   }
 
+  const operatorProposalsMatch = url.pathname.match(/^\/api\/v1\/factory-runs\/([^/]+)\/proposals\/operator$/);
+  if (req.method === 'POST' && operatorProposalsMatch) {
+    const input = await body(req);
+    return json(res, 200, await orchestrator.seedOperatorProposals(operatorProposalsMatch[1], input.proposals || [], input.analysis || null));
+  }
+
+  const operatorBuildMatch = url.pathname.match(/^\/api\/v1\/factory-runs\/([^/]+)\/build\/operator$/);
+  if (req.method === 'POST' && operatorBuildMatch) {
+    const input = await body(req);
+    return json(res, 202, await orchestrator.seedOperatorBuild(operatorBuildMatch[1], input.bundles || []));
+  }
+
   const advanceMatch = url.pathname.match(/^\/api\/v1\/factory-runs\/([^/]+)\/advance$/);
   if (req.method === 'POST' && advanceMatch) {
     const input = await body(req);

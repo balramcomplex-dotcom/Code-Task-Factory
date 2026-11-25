@@ -151,11 +151,66 @@ async function callOllama(prompt, input, config, signal) {
   const timeoutMs = Number(process.env.OLLAMA_TIMEOUT_MS || 180000);
   const numCtx = selected.numCtx;
   const numPredict = selected.numPredict;
+  const inputChars = String(prompt?.system_prompt || '').length + JSON.stringify(input).length;
+  const estimatedInputTokens = Math.ceil(inputChars / 4);
+  // Leave room for the prompt inside num_ctx while allowing a truncated file
+  // response one automatic retry with a larger output budget. This is bounded
+  // by the configured context window and never silently changes the user's
+  // context-window setting.
+  const retryPredict = Math.min(
+    Math.max(numPredict * 2, 4096),
+    Math.max(1024, numCtx - estimatedInputTokens - 256)
+  );
   let response;
   let timedOut = false;
   const controller = providerController(signal);
   const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
   try {
+    const request = outputBudget => fetch(`${selected.endpoint}/api/chat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({
+        model: selected.model,
+        stream: false,
+        format: 'json',
+        options: { temperature: 0.1, num_ctx: numCtx, num_predict: outputBudget },
+        messages: [
+          { role: 'system', content: prompt.system_prompt },
+          { role: 'user', content: JSON.stringify(input) }
+        ]
+      })
+    });
+    response = await request(numPredict);
+  } catch (error) {
+    if (timedOut) {
+      if (!config?._timeoutRetry) {
+        const compactInput = { ...input };
+        if (compactInput.priorBundle) {
+          compactInput.priorBundle = {
+            implementationFiles: (compactInput.priorBundle.implementationFiles || []).map(file => ({ ...file, content: String(file.content || '').slice(0, 2200) })),
+            testFiles: (compactInput.priorBundle.testFiles || []).map(file => ({ ...file, content: String(file.content || '').slice(0, 3200) }))
+          };
+        }
+        compactInput.fileList = (compactInput.fileList || []).slice(0, 20);
+        compactInput.existingFiles = (compactInput.existingFiles || []).slice(0, 2).map(file => ({ ...file, content: String(file.content || '').slice(0, 1800) }));
+        const compactPrompt = {
+          ...prompt,
+          system_prompt: `${prompt.system_prompt}\nTIMEOUT RETRY: Work only on this task. Return the smallest complete valid JSON file bundle; do not include unrelated repository files or commentary.`
+        };
+        return callOllama(compactPrompt, compactInput, { ...config, _timeoutRetry: true, numPredict: Math.min(numPredict, 2048) }, signal);
+      }
+      throw new Error(`Ollama timed out after ${Math.round(timeoutMs / 1000)}s and one compact task retry using ${selected.model} at ${selected.endpoint}. The task produced no response.`);
+    }
+    if (error.name === 'AbortError') throw new Error('Execution cancelled by operator');
+    throw new Error(`Ollama request failed at ${selected.endpoint}/api/chat using ${selected.model}: ${error.cause?.code || error.message}`);
+  } finally {
+    clearTimeout(timer);
+    providerControllers.delete(controller);
+  }
+  if (!response.ok) throw new Error(`Ollama request failed with HTTP ${response.status}`);
+  let payload = await response.json();
+  if (payload.done_reason === 'length' && retryPredict > numPredict) {
     response = await fetch(`${selected.endpoint}/api/chat`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -164,25 +219,17 @@ async function callOllama(prompt, input, config, signal) {
         model: selected.model,
         stream: false,
         format: 'json',
-        options: { temperature: 0.1, num_ctx: numCtx, num_predict: numPredict },
+        options: { temperature: 0.1, num_ctx: numCtx, num_predict: retryPredict },
         messages: [
           { role: 'system', content: prompt.system_prompt },
           { role: 'user', content: JSON.stringify(input) }
         ]
       })
     });
-  } catch (error) {
-    if (timedOut) throw new Error(`Ollama timed out after ${Math.round(timeoutMs / 1000)}s using ${selected.model} at ${selected.endpoint}. Try retrying, using a smaller/faster model, or switching to Gemini.`);
-    if (error.name === 'AbortError') throw new Error('Execution cancelled by operator');
-    throw new Error(`Ollama request failed at ${selected.endpoint}/api/chat using ${selected.model}: ${error.cause?.code || error.message}`);
-  } finally {
-    clearTimeout(timer);
-    providerControllers.delete(controller);
+    if (!response.ok) throw new Error(`Ollama retry failed with HTTP ${response.status}`);
+    payload = await response.json();
   }
-  if (!response.ok) throw new Error(`Ollama request failed with HTTP ${response.status}`);
-  const payload = await response.json();
   const text = payload.message?.content || '';
-  const inputChars = String(prompt?.system_prompt || '').length + JSON.stringify(input).length;
   const usage = {
     inputChars,
     outputChars: text.length,
@@ -195,7 +242,7 @@ async function callOllama(prompt, input, config, signal) {
   try {
     output = parseAgentJson(text, 'Ollama', payload.done_reason);
   } catch (error) {
-    error.message = `${error.message} (num_ctx=${numCtx}, num_predict=${numPredict}, input_chars=${inputChars})`;
+    error.message = `${error.message} (num_ctx=${numCtx}, num_predict=${numPredict}, retry_num_predict=${retryPredict}, input_chars=${inputChars})`;
     error.usage = usage;
     error.usageMetadata = { prompt_eval_count: payload.prompt_eval_count, eval_count: payload.eval_count, done_reason: payload.done_reason };
     throw error;
@@ -260,7 +307,7 @@ async function runAgent(agent, prompt, input, outputFactory, llmConfig, progress
       ? ` Available pytest fixtures from conftest.py: [${tc.availableFixtures.join(', ')}] (NEVER use unlisted fixtures like "mocker").`
       : ' Do NOT use the "mocker" fixture (pytest-mock is not installed; use monkeypatch, capsys, or unittest.mock.patch).';
     const pyRule = isPy ? ` CRITICAL FOR PYTHON: Write pytest tests in the EXACT path given by specification.testFile. Import and test ONLY the exact NEW symbols listed in specification.exportedSymbols from the FULL submodule path of specification.targetModule (e.g. if targetModule is "${dep.sourceDir || 'src/click'}/custom_x.py", you MUST write "from ${dep.importRoot || 'click'}.custom_x import ..." — NEVER write "from ${dep.importRoot || 'click'} import ...").${fixturesHint} INVOCATION PATTERN RULE: Inspect referenceImplementation carefully — if the symbol under test returns or creates a click.Command / @click.command / @click.option CLI command, you MUST invoke it via Click's CliRunner().invoke(cmd, [...]) (or the "runner" fixture) and assert result.exit_code / result.output (NEVER call a click.Command directly like cmd() because that parses sys.argv and raises SystemExit). If it is a ParamType subclass or plain Python function/class, call its methods directly. Note that Click's ParamType.fail() raises click.BadParameter (not ValueError).` : '';
-    const cppRule = isCpp ? ' CRITICAL FOR C++: Do NOT use GoogleTest (<gtest/gtest.h>) or Catch2 unless listed in allowedTestDeps. Write a standalone C++17 test file at specification.testFile that includes <cassert>, <iostream>, <json/json.h>, and specification.targetModule, defines an int main() function with assert(...) checks covering referenceImplementation, and returns 0 on success.' : '';
+    const cppRule = isCpp ? ' CRITICAL FOR C++: Do NOT use GoogleTest (<gtest/gtest.h>) or Catch2 unless listed in allowedTestDeps. Write a standalone C++17 test file at specification.testFile that includes <cassert>, <iostream>, <sstream>, <json/json.h>, and specification.targetModule, defines an int main() function with assert(...) checks covering referenceImplementation, and returns 0 on success. Use only APIs actually present in the supplied jsoncpp headers and referenceImplementation: jsoncpp has no Json::parse(...) or Json::Value::parse(...); parse JSON text with Json::CharReaderBuilder plus Json::parseFromStream(...) or Json::Reader. Keep calls in the declared namespace (normally Json::). Do not assert that a constructor or method throws unless the referenceImplementation visibly throws that exact exception. Every opening parenthesis, brace, and assertion must be closed; mentally compile the complete file before returning it.' : '';
     const newTestRule = ' Create a NEW dedicated, concise test file (under 120 lines, do NOT overwrite existing test files) that tests the new feature requirements independently. CRITICAL: Inspect referenceImplementation in the input and ensure every test call, argument list, return value assertion, and expected exception matches referenceImplementation 100% so the tests pass against referenceImplementation and fail when referenceImplementation is stashed or mutated.';
     const repairRule = input.repairFeedback ? ' A compact validationFailure is included in the input. Use it as the sole failure trace and fix that exact issue; do not expect duplicated traceback text in the instructions.' : '';
     prompt = { ...prompt, system_prompt: `${prompt.system_prompt} Return JSON with taskId equal to specification.taskId, "dependencyAnalysis", and a "files" array containing ONLY tests for this task. Every item in files must be {path,content}; content must be complete, syntactically valid test code. Do not include implementation files, files for another task, commentary, markdown fences, or patch fragments.${depAnalysisRule}${newTestRule}${pyRule}${cppRule}${modRule}${runnerRule}${repairRule}` };
@@ -636,7 +683,7 @@ async function runBuildPipeline(repo, tasks, specifications, llmConfig = {}, pro
     let run = await runAgent(
       testerAgent,
       prompt('test-designer'),
-      { mode: 'test-design', repository: repo.sourceCommit, repositoryLanguage: repo.language, moduleSystem: conventions.moduleSystem, testRunner: conventions.testRunner, installedDependencies: conventions.installedDependencies, dependencyGraph: staticProfile.dependencyGraph, testConventions: staticProfile.testConventions, manifest: taskFeedback ? { ecosystem: staticProfile.manifest?.ecosystem, packageName: staticProfile.manifest?.packageName, importRoot: staticProfile.manifest?.importRoot, testRunner: staticProfile.manifest?.testRunner } : staticProfile.manifest, fileList: taskFeedback ? [] : fileList, repairFeedback: taskFeedback, repairDirective, priorBundle: repairBundle, specification, referenceImplementation, existingFiles: taskFeedback ? [] : existingFiles },
+      { mode: 'test-design', repository: repo.sourceCommit, repositoryLanguage: repo.language, moduleSystem: conventions.moduleSystem, testRunner: conventions.testRunner, installedDependencies: conventions.installedDependencies, dependencyGraph: staticProfile.dependencyGraph, testConventions: staticProfile.testConventions, manifest: taskFeedback ? { ecosystem: staticProfile.manifest?.ecosystem, packageName: staticProfile.manifest?.packageName, importRoot: staticProfile.manifest?.importRoot, testRunner: staticProfile.manifest?.testRunner } : staticProfile.manifest, fileList: taskFeedback ? [] : fileList, repairFeedback: taskFeedback, repairDirective, priorBundle: repairBundle, specification: spec, referenceImplementation, existingFiles: taskFeedback ? [] : existingFiles },
       () => ({ suites: [{ taskId: task.id, checks: task.checks || [], status: 'GENERATED' }] }),
       llmConfig,
       progress,
@@ -709,6 +756,19 @@ async function providerStatus() {
 }
 
 function fallbackDiagnosis(blocker) {
+  if (blocker?.code === 'OPERATOR_HANDOFF_REQUIRED') {
+    return {
+      provider: 'deterministic-advisor',
+      summary: 'The local deterministic route completed orchestration but produced no repository files.',
+      rootCause: 'Local Contract is an offline fallback and does not synthesize arbitrary repository implementations. Complete operator-produced bundles are required before validation.',
+      steps: [
+        'Prepare one complete implementationFiles and testFiles bundle for every approved task.',
+        'POST the bundles to the operator build handoff endpoint shown in the alert.',
+        'Confirm the repository compiles, then continue to Testing and Validation.'
+      ],
+      recommendedAction: 'DISMISS_ALERT'
+    };
+  }
   const text = `${blocker?.title || ''} ${blocker?.cause || ''} ${blocker?.logs || ''}`;
   if (/Cannot find module ['"]([^'"]+)['"]/.test(text)) {
     const mod = text.match(/Cannot find module ['"]([^'"]+)['"]/)?.[1] || 'module';
