@@ -1407,12 +1407,13 @@ function renderAlertModal() {
     requestBlockerDiagnosis(run.id, blocker.id, false);
   }
 
+  const stationLabels = { INTAKE: '01 Intake', DISCOVERY: '02 Discovery', SPECIFY: '03 Specify', BUILD: '04 Build', VALIDATE: '05 Validate', PACKAGE: '06 Package', EXPORT: '07 Export' };
   const actionLabels = {
-    TRIGGER_REPAIR: { label: 'Repair all failed tasks', cls: 'btn-coral' },
-    RETRY_STAGE: { label: `Retry ${blocker.station}`, cls: 'btn-primary' },
-    RESTART_FROM_SPECIFY: { label: 'Restart from 03 Specify', cls: 'btn-subtle' },
-    RESTART_FROM_BUILD: { label: 'Restart from 04 Build', cls: 'btn-subtle' },
-    QUARANTINE_AND_CONTINUE: { label: 'Quarantine Failing & Package Passing', cls: 'btn-mint' },
+    TRIGGER_REPAIR: { label: 'Repair failed tasks', cls: 'btn-coral' },
+    RETRY_STAGE: { label: `Retry ${stationLabels[blocker.station] || blocker.station}`, cls: 'btn-primary' },
+    RESTART_FROM_SPECIFY: { label: 'Restart 03 Specify', cls: 'btn-subtle' },
+    RESTART_FROM_BUILD: { label: 'Restart 04 Build', cls: 'btn-subtle' },
+    QUARANTINE_AND_CONTINUE: { label: 'Package passing tasks', cls: 'btn-mint' },
     DISMISS_ALERT: { label: 'Dismiss & Inspect Station', cls: 'btn-subtle' }
   };
   const blockerActions = [...new Set(blocker.allowedActions || [])];
@@ -1503,7 +1504,7 @@ function renderAlertModal() {
             const meta = actionLabels[act] || { label: act, cls: 'btn-subtle' };
             return `<button type="button" class="btn ${meta.cls}" data-recover="${escapeHtml(act)}">${escapeHtml(meta.label)}</button>`;
           }).join('')}
-          <button type="button" class="btn btn-coral" id="restartBlockedRunBtn">↻ Restart this run</button>
+          <button type="button" class="btn btn-coral" id="restartBlockedRunBtn">↻ Restart run</button>
           <button type="button" class="btn btn-subtle" data-recover="DISMISS_ALERT" style="margin-left:auto;">Cancel</button>
         </div>
       </section>

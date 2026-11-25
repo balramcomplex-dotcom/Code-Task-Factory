@@ -1099,6 +1099,7 @@ button, input, select { font-family: inherit; }
 }
 @media (max-width: 900px) {
   .alert-split { grid-template-columns: 1fr; }
+  .alert-actions .btn { flex: 1 1 auto; }
 }
 .alert-card.severity-partial { border-color: var(--amber); }
 .alert-card.severity-repair_required { border-color: var(--coral); }
@@ -1121,7 +1122,8 @@ button, input, select { font-family: inherit; }
 .task-repair-actions { display: grid; gap: 7px; margin-top: 16px; padding: 12px 14px; border: 1px solid #f0b0a7; border-radius: 10px; background: #fff8f5; }
 .task-repair-help { color: var(--muted); font-size: 12px; }
 .task-repair-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
-.alert-actions { display: flex; flex-wrap: wrap; gap: 10px; flex: 0 0 auto; margin: 18px -24px -24px; padding: 16px 24px 24px; border-top: 1px solid var(--border); background: var(--surface); z-index: 2; }
+.alert-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex: 0 0 auto; margin: 18px -24px -24px; padding: 12px 24px 18px; border-top: 1px solid var(--border); background: var(--surface); z-index: 2; }
+.alert-actions .btn { min-width: 0; max-width: 100%; padding: 8px 12px; font-size: 12px; line-height: 1.15; white-space: nowrap; }
 
 .empty-box {
   padding: 28px;
