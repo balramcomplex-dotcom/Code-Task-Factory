@@ -598,6 +598,7 @@ async function runBuildPipeline(repo, tasks, specifications, llmConfig = {}, pro
       acceptanceCriteria: task.checks || []
     };
     const existingFiles = readSourceContext(repo, [task]);
+    const taskFeedback = String(task.repairFeedback || repairFeedback || '').trim();
     const repairBundle = taskFeedback ? readRepairBundle(repo, task) : null;
     const repairDirective = taskFeedback
       ? 'REPAIR MODE: Rewrite the entire test file, not only the failing lines. Use the prior implementation, prior test file, frozen specification, and validation trace together. Remove the failing invocation or assertion and return a complete replacement test file that is executable against the replacement implementation. Do not return a patch fragment.'
@@ -607,7 +608,6 @@ async function runBuildPipeline(repo, tasks, specifications, llmConfig = {}, pro
     // align 100% with the reference solution's exact parameter defaults, format strings, and exception types
     const patchForTask = codingPatches.find(p => p.taskId === task.id);
     const referenceImplementation = (patchForTask?.files || []).map(f => ({ path: f.path, content: String(f.content || '').slice(0, 3500) }));
-    const taskFeedback = String(task.repairFeedback || repairFeedback || '').trim();
     const testerAgent = { ...get('test-designer'), name: `Test Designer · ${label}` };
     let run = await runAgent(
       testerAgent,

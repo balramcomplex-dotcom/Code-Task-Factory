@@ -1372,6 +1372,8 @@ function renderAlertModal() {
     QUARANTINE_AND_CONTINUE: { label: 'Quarantine Failing & Package Passing', cls: 'btn-mint' },
     DISMISS_ALERT: { label: 'Dismiss & Inspect Station', cls: 'btn-subtle' }
   };
+  const blockerActions = [...new Set(blocker.allowedActions || [])];
+  const hasRestartAction = blockerActions.some(action => ['TRIGGER_REPAIR', 'RETRY_STAGE', 'RESTART_FROM_SPECIFY', 'RESTART_FROM_BUILD', 'RESTART_FROM_STAGE'].includes(action));
 
   const sevClass = `severity-${String(blocker.severity || 'BLOCKED').toLowerCase()}`;
   const advisorHtml = !isDiagnosing && diag
@@ -1437,10 +1439,11 @@ function renderAlertModal() {
           </aside>
         </div>
         <div class="alert-actions">
-          ${(blocker.allowedActions || []).filter(act => act !== 'DISMISS_ALERT').map(act => {
+          ${blockerActions.filter(act => act !== 'DISMISS_ALERT').map(act => {
             const meta = actionLabels[act] || { label: act, cls: 'btn-subtle' };
             return `<button type="button" class="btn ${meta.cls}" data-recover="${escapeHtml(act)}">${escapeHtml(meta.label)}</button>`;
           }).join('')}
+          ${!hasRestartAction ? '<button type="button" class="btn btn-coral" id="restartBlockedRunBtn">Restart this run</button>' : ''}
           <button type="button" class="btn btn-subtle" data-recover="DISMISS_ALERT" style="margin-left:auto;">Cancel</button>
         </div>
       </section>
@@ -1449,6 +1452,9 @@ function renderAlertModal() {
 
   root.querySelectorAll('[data-recover]').forEach(btn => {
     btn.onclick = () => handleRecover(btn.dataset.recover);
+  });
+  root.querySelector('#restartBlockedRunBtn')?.addEventListener('click', () => {
+    handleRecover('RESTART_FROM_STAGE', { station: blocker.station || 'BUILD' });
   });
   root.querySelector('#rediagnoseBtn')?.addEventListener('click', () => {
     requestBlockerDiagnosis(run.id, blocker.id, true);
