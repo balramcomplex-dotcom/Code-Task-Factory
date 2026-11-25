@@ -658,6 +658,8 @@ async function startRun(input = {}) {
       provider: resolvedProvider,
       model: llmConfig.model,
       endpoint: llmConfig.endpoint,
+      numCtx: llmConfig.numCtx,
+      numPredict: llmConfig.numPredict,
       configured: resolvedProvider !== 'local-contract'
     },
     events: [
@@ -737,7 +739,7 @@ async function startRun(input = {}) {
       JSON.stringify({
         ...input,
         executionMode,
-        llm: { provider: llmConfig.provider, model: llmConfig.model, endpoint: llmConfig.endpoint, keyProvided: Boolean(llmConfig.apiKey) }
+        llm: { provider: llmConfig.provider, model: llmConfig.model, endpoint: llmConfig.endpoint, numCtx: llmConfig.numCtx, numPredict: llmConfig.numPredict, keyProvided: Boolean(llmConfig.apiKey) }
       })
     ]
   );
@@ -766,6 +768,8 @@ async function startRun(input = {}) {
       provider: resolvedProvider,
       model: llmConfig.model,
       endpoint: llmConfig.endpoint,
+      numCtx: llmConfig.numCtx,
+      numPredict: llmConfig.numPredict,
       configured: resolvedProvider !== 'local-contract'
     },
     events: [

@@ -180,6 +180,8 @@ const state = {
     provider: 'local-contract',
     model: 'local-deterministic',
     endpoint: 'http://127.0.0.1:11434',
+    numCtx: 8192,
+    numPredict: 3072,
     apiKey: '',
     targetAccepted: 5,
     track: 'local'
@@ -533,6 +535,18 @@ function renderIntake(run) {
         <div class="field">
           <label for="inEndpoint">Ollama Endpoint</label>
           <input id="inEndpoint" value="${escapeHtml(f.endpoint)}" ${f.provider !== 'ollama' ? 'disabled' : ''}>
+        </div>
+        <div class="grid-2" style="gap:10px;">
+          <div class="field">
+            <label for="inNumCtx">Context window (tokens)</label>
+            <input id="inNumCtx" type="number" min="2048" max="32768" step="512" value="${Number(f.numCtx) || 8192}" ${f.provider !== 'ollama' ? 'disabled' : ''}>
+            <small>Prompt capacity sent to Ollama.</small>
+          </div>
+          <div class="field">
+            <label for="inNumPredict">Max output tokens</label>
+            <input id="inNumPredict" type="number" min="256" max="16384" step="256" value="${Number(f.numPredict) || 3072}" ${f.provider !== 'ollama' ? 'disabled' : ''}>
+            <small>Maximum generated JSON response.</small>
+          </div>
         </div>
         <div class="field">
           <label for="inApiKey">Gemini API Key</label>
@@ -1700,6 +1714,8 @@ function bindStageEvents() {
   });
   $('#inModel')?.addEventListener('input', e => { state.intakeForm.model = e.target.value; });
   $('#inEndpoint')?.addEventListener('input', e => { state.intakeForm.endpoint = e.target.value; });
+  $('#inNumCtx')?.addEventListener('input', e => { state.intakeForm.numCtx = Math.max(2048, Math.min(32768, Number.parseInt(e.target.value, 10) || 8192)); e.target.value = state.intakeForm.numCtx; });
+  $('#inNumPredict')?.addEventListener('input', e => { state.intakeForm.numPredict = Math.max(256, Math.min(16384, Number.parseInt(e.target.value, 10) || 3072)); e.target.value = state.intakeForm.numPredict; });
   $('#inApiKey')?.addEventListener('input', e => { state.intakeForm.apiKey = e.target.value; });
   $('#inTargetAccepted')?.addEventListener('input', e => {
     const value = Math.max(1, Math.min(100, Number.parseInt(e.target.value, 10) || 5));
@@ -1850,6 +1866,8 @@ async function handleStartRun() {
         provider: f.provider,
         model: f.model.trim(),
         endpoint: f.endpoint.trim(),
+        numCtx: Math.max(2048, Math.min(32768, Number.parseInt(f.numCtx, 10) || 8192)),
+        numPredict: Math.max(256, Math.min(16384, Number.parseInt(f.numPredict, 10) || 3072)),
         apiKey: f.apiKey
       }
     };

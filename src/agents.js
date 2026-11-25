@@ -18,7 +18,9 @@ function normalizeConfig(config = {}) {
     provider: providerName,
     model: config.model || (providerName === 'gemini' ? process.env.GEMINI_MODEL : process.env.OLLAMA_MODEL) || (providerName === 'ollama' ? 'qwen2.5-coder:7b' : 'gemini-2.5-flash'),
     endpoint: (config.endpoint || process.env.OLLAMA_ENDPOINT || 'http://127.0.0.1:11434').replace(/\/$/, ''),
-    apiKey: config.apiKey || process.env.GEMINI_LLM_KEY || ''
+    apiKey: config.apiKey || process.env.GEMINI_LLM_KEY || '',
+    numCtx: Number(config.numCtx || process.env.OLLAMA_NUM_CTX || 8192),
+    numPredict: Number(config.numPredict || process.env.OLLAMA_NUM_PREDICT || 3072)
   };
 }
 
@@ -147,8 +149,8 @@ function parseAgentJson(rawText, providerLabel, doneReason = '') {
 async function callOllama(prompt, input, config, signal) {
   const selected = normalizeConfig(config);
   const timeoutMs = Number(process.env.OLLAMA_TIMEOUT_MS || 180000);
-  const numCtx = Number(config.numCtx || process.env.OLLAMA_NUM_CTX || 4096);
-  const numPredict = Number(config.numPredict || process.env.OLLAMA_NUM_PREDICT || 3072);
+  const numCtx = selected.numCtx;
+  const numPredict = selected.numPredict;
   let response;
   let timedOut = false;
   const controller = providerController(signal);
@@ -189,12 +191,16 @@ async function callOllama(prompt, input, config, signal) {
     thoughtsTokens: 0,
     totalTokens: (payload.prompt_eval_count || 0) + (payload.eval_count || 0)
   };
-  return {
-    output: parseAgentJson(text, 'Ollama', payload.done_reason),
-    rawText: text,
-    usage,
-    usageMetadata: { prompt_eval_count: payload.prompt_eval_count, eval_count: payload.eval_count, done_reason: payload.done_reason }
-  };
+  let output;
+  try {
+    output = parseAgentJson(text, 'Ollama', payload.done_reason);
+  } catch (error) {
+    error.message = `${error.message} (num_ctx=${numCtx}, num_predict=${numPredict}, input_chars=${inputChars})`;
+    error.usage = usage;
+    error.usageMetadata = { prompt_eval_count: payload.prompt_eval_count, eval_count: payload.eval_count, done_reason: payload.done_reason };
+    throw error;
+  }
+  return { output, rawText: text, usage, usageMetadata: { prompt_eval_count: payload.prompt_eval_count, eval_count: payload.eval_count, done_reason: payload.done_reason } };
 }
 
 function contract(agent, prompt, input, output, executionMode = 'local-contract', selectedModel = 'local-deterministic', durationMs = 0, usage = null) {
