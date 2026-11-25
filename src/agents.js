@@ -147,7 +147,8 @@ function parseAgentJson(rawText, providerLabel, doneReason = '') {
 async function callOllama(prompt, input, config, signal) {
   const selected = normalizeConfig(config);
   const timeoutMs = Number(process.env.OLLAMA_TIMEOUT_MS || 180000);
-  const numPredict = Number(config.numPredict || process.env.OLLAMA_NUM_PREDICT || 8192);
+  const numCtx = Number(config.numCtx || process.env.OLLAMA_NUM_CTX || 4096);
+  const numPredict = Number(config.numPredict || process.env.OLLAMA_NUM_PREDICT || 3072);
   let response;
   let timedOut = false;
   const controller = providerController(signal);
@@ -161,7 +162,7 @@ async function callOllama(prompt, input, config, signal) {
         model: selected.model,
         stream: false,
         format: 'json',
-        options: { temperature: 0.1, num_predict: numPredict },
+        options: { temperature: 0.1, num_ctx: numCtx, num_predict: numPredict },
         messages: [
           { role: 'system', content: prompt.system_prompt },
           { role: 'user', content: JSON.stringify(input) }
@@ -462,6 +463,23 @@ function readSourceContext(repo, tasks) {
   }).filter(Boolean);
 }
 
+function readRepairBundle(repo, task) {
+  if (!repo?.path) return { implementationFiles: [], testFiles: [] };
+  const root = path.resolve(repo.path);
+  const readFiles = paths => [...new Set(paths || [])].map(raw => {
+    const resolved = path.isAbsolute(raw) ? raw : path.resolve(root, raw);
+    if (!(resolved === root || resolved.startsWith(`${root}${path.sep}`)) || !fs.existsSync(resolved)) return null;
+    try {
+      if (!fs.statSync(resolved).isFile()) return null;
+      return { path: path.relative(root, resolved), content: fs.readFileSync(resolved, 'utf8').slice(0, 12000) };
+    } catch { return null; }
+  }).filter(Boolean);
+  return {
+    implementationFiles: readFiles(task.implementationFiles || task.sourceFiles || []),
+    testFiles: readFiles(task.testFiles || (task.testPath ? [task.testPath] : []))
+  };
+}
+
 function validateAndHealFiles(files) {
   const healed = [];
   const errors = [];
@@ -524,6 +542,10 @@ async function runBuildPipeline(repo, tasks, specifications, llmConfig = {}, pro
   for (let i = 0; i < tasks.length; i++) {
     const task = tasks[i];
     const taskFeedback = task.repairFeedback || repairFeedback || '';
+    const repairBundle = taskFeedback ? readRepairBundle(repo, task) : null;
+    const repairDirective = taskFeedback
+      ? 'REPAIR MODE: Rewrite the complete implementation and test bundle from scratch. Treat the prior files below as context only; do not preserve a failing call, assertion, signature, import, or fixture merely because it already exists. Return complete replacement files for every affected implementation and test path. The replacement test file must be executable against the replacement implementation and the frozen specification.'
+      : '';
     const spec = specifications.find(s => s.output?.taskId === task.id)?.output || {
       taskId: task.id,
       title: task.title,
@@ -536,7 +558,7 @@ async function runBuildPipeline(repo, tasks, specifications, llmConfig = {}, pro
     let run = await runAgent(
       coderAgent,
       prompt('solution-coder'),
-      { mode: 'implementation', repository: repo.sourceCommit, repositoryLanguage: repo.language, moduleSystem: conventions.moduleSystem, testRunner: conventions.testRunner, installedDependencies: conventions.installedDependencies, dependencyGraph: staticProfile.dependencyGraph, manifest: staticProfile.manifest, fileList, repairFeedback: taskFeedback, specification: spec, existingFiles },
+      { mode: 'implementation', repository: repo.sourceCommit, repositoryLanguage: repo.language, moduleSystem: conventions.moduleSystem, testRunner: conventions.testRunner, installedDependencies: conventions.installedDependencies, dependencyGraph: staticProfile.dependencyGraph, manifest: staticProfile.manifest, fileList, repairFeedback: taskFeedback, repairDirective, priorBundle: repairBundle, specification: spec, existingFiles },
       () => ({ patches: [{ taskId: task.id, files: task.sourceFiles || [], status: 'GENERATED' }] }),
       llmConfig,
       progress,
@@ -549,7 +571,7 @@ async function runBuildPipeline(repo, tasks, specifications, llmConfig = {}, pro
       run = await runAgent(
         { ...coderAgent, name: `${coderAgent.name} · AST Repair` },
         prompt('solution-coder'),
-        { mode: 'implementation', repository: repo.sourceCommit, repositoryLanguage: repo.language, moduleSystem: conventions.moduleSystem, testRunner: conventions.testRunner, installedDependencies: conventions.installedDependencies, fileList, repairFeedback: syntaxFeedback, specification: spec, existingFiles },
+        { mode: 'implementation', repository: repo.sourceCommit, repositoryLanguage: repo.language, moduleSystem: conventions.moduleSystem, testRunner: conventions.testRunner, installedDependencies: conventions.installedDependencies, fileList, repairFeedback: syntaxFeedback, repairDirective: 'REPAIR MODE: Rewrite the complete affected implementation and test bundle and return complete files.', priorBundle: repairBundle, specification: spec, existingFiles },
         () => ({ patches: [{ taskId: task.id, files: task.sourceFiles || [], status: 'GENERATED' }] }),
         llmConfig,
         progress,
@@ -576,6 +598,10 @@ async function runBuildPipeline(repo, tasks, specifications, llmConfig = {}, pro
       acceptanceCriteria: task.checks || []
     };
     const existingFiles = readSourceContext(repo, [task]);
+    const repairBundle = taskFeedback ? readRepairBundle(repo, task) : null;
+    const repairDirective = taskFeedback
+      ? 'REPAIR MODE: Rewrite the entire test file, not only the failing lines. Use the prior implementation, prior test file, frozen specification, and validation trace together. Remove the failing invocation or assertion and return a complete replacement test file that is executable against the replacement implementation. Do not return a patch fragment.'
+      : '';
     const label = `${task.displayId || task.id} (${i + 1}/${tasks.length})`;
     // Pass the reference implementation from solution-coder into test-designer so feature test assertions
     // align 100% with the reference solution's exact parameter defaults, format strings, and exception types
@@ -586,7 +612,7 @@ async function runBuildPipeline(repo, tasks, specifications, llmConfig = {}, pro
     let run = await runAgent(
       testerAgent,
       prompt('test-designer'),
-      { mode: 'test-design', repository: repo.sourceCommit, repositoryLanguage: repo.language, moduleSystem: conventions.moduleSystem, testRunner: conventions.testRunner, installedDependencies: conventions.installedDependencies, dependencyGraph: staticProfile.dependencyGraph, testConventions: staticProfile.testConventions, manifest: staticProfile.manifest, fileList, repairFeedback: taskFeedback, specification: spec, referenceImplementation, existingFiles },
+      { mode: 'test-design', repository: repo.sourceCommit, repositoryLanguage: repo.language, moduleSystem: conventions.moduleSystem, testRunner: conventions.testRunner, installedDependencies: conventions.installedDependencies, dependencyGraph: staticProfile.dependencyGraph, testConventions: staticProfile.testConventions, manifest: staticProfile.manifest, fileList, repairFeedback: taskFeedback, repairDirective, priorBundle: repairBundle, specification: spec, referenceImplementation, existingFiles },
       () => ({ suites: [{ taskId: task.id, checks: task.checks || [], status: 'GENERATED' }] }),
       llmConfig,
       progress,
@@ -599,7 +625,7 @@ async function runBuildPipeline(repo, tasks, specifications, llmConfig = {}, pro
       run = await runAgent(
         { ...testerAgent, name: `${testerAgent.name} · AST Repair` },
         prompt('test-designer'),
-        { mode: 'test-design', repository: repo.sourceCommit, repositoryLanguage: repo.language, moduleSystem: conventions.moduleSystem, testRunner: conventions.testRunner, installedDependencies: conventions.installedDependencies, dependencyGraph: staticProfile.dependencyGraph, testConventions: staticProfile.testConventions, manifest: staticProfile.manifest, fileList, repairFeedback: syntaxFeedback, specification: spec, referenceImplementation, existingFiles },
+        { mode: 'test-design', repository: repo.sourceCommit, repositoryLanguage: repo.language, moduleSystem: conventions.moduleSystem, testRunner: conventions.testRunner, installedDependencies: conventions.installedDependencies, dependencyGraph: staticProfile.dependencyGraph, testConventions: staticProfile.testConventions, manifest: staticProfile.manifest, fileList, repairFeedback: syntaxFeedback, repairDirective: 'REPAIR MODE: Rewrite the complete test file from scratch and return the full file content.', priorBundle: repairBundle, specification: spec, referenceImplementation, existingFiles },
         () => ({ suites: [{ taskId: task.id, checks: task.checks || [], status: 'GENERATED' }] }),
         llmConfig,
         progress,
