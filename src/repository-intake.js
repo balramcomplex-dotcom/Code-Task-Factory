@@ -15,6 +15,16 @@ function filesIn(root) { const found = []; const walk = dir => { for (const name
 
 function detectEcosystem(root) {
   const has = name => fs.existsSync(path.join(root, name));
+  if (has('package.json')) {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+      const declared = String(pkg.packageManager || '').split('@')[0].trim().toLowerCase();
+      if (declared === 'nub') return { language: 'javascript', testCommands: ['nub run test'] };
+      if (declared === 'pnpm') return { language: 'javascript', testCommands: ['pnpm test'] };
+      if (declared === 'yarn') return { language: 'javascript', testCommands: ['yarn test'] };
+      if (declared === 'npm') return { language: 'javascript', testCommands: ['npm test'] };
+    } catch { /* fall through to lockfile detection */ }
+  }
   if (has('pnpm-lock.yaml') || has('pnpm-workspace.yaml')) return { language: 'javascript', testCommands: ['pnpm test'] };
   if (has('package.json')) return { language: 'javascript', testCommands: ['npm test'] };
   if (has('CMakeLists.txt')) {

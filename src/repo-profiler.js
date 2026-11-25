@@ -109,7 +109,10 @@ function parseJsManifest(repoRoot) {
   else if (allDeps.has('jest') || testScript.includes('jest')) testRunner = 'jest';
   else if (allDeps.has('mocha') || testScript.includes('mocha')) testRunner = 'mocha';
 
-  const packageManager = hasPnpm ? 'pnpm' : hasYarn ? 'yarn' : 'npm';
+  const declaredPackageManager = String(pkg.packageManager || '').split('@')[0].trim().toLowerCase();
+  const packageManager = ['nub', 'pnpm', 'yarn', 'npm'].includes(declaredPackageManager)
+    ? declaredPackageManager
+    : hasPnpm ? 'pnpm' : hasYarn ? 'yarn' : 'npm';
   const primaryWs = workspacePackages.find(w => w.dir === 'packages/zod' || w.name === pkg.name) || workspacePackages.find(w => !/bench|docs|playground/i.test(w.dir)) || workspacePackages[0];
   const sourceDir = primaryWs ? `${primaryWs.dir}/src` : (fs.existsSync(path.join(repoRoot, 'src')) ? 'src' : '.');
 
@@ -122,7 +125,7 @@ function parseJsManifest(repoRoot) {
     importRoot: pkg.name || path.basename(repoRoot),
     sourceDir,
     testRunner,
-    testCommand: hasPnpm ? 'pnpm test' : 'npm test',
+    testCommand: packageManager === 'nub' ? 'nub run test' : packageManager === 'pnpm' ? 'pnpm test' : packageManager === 'yarn' ? 'yarn test' : 'npm test',
     dependencies: [...deps].sort(),
     devDependencies: [...devDeps].sort(),
     workspacePackages,
@@ -228,6 +231,82 @@ function pickTestExemplar(repoRoot, testFiles = [], language = 'javascript') {
     }
   }
   return best;
+}
+
+function buildTestConventionSamples(repoRoot, testFiles = [], language = 'javascript') {
+  const allCandidates = (testFiles || []).filter(rel => {
+    const normalized = String(rel).replace(/\\/g, '/');
+    if (language === 'python') return /\.py$/i.test(normalized);
+    if (language === 'cpp') return /\.(cpp|cc|cxx|hpp|h)$/i.test(normalized);
+    return /\.(test|spec)\.(js|cjs|mjs|ts|tsx)$/i.test(normalized);
+  });
+  const likelyTestPath = rel => language === 'cpp'
+    ? /(^|\/)(test|tests|src\/test_lib_json|src\/jsontestrunner)(\/|$)/i.test(rel)
+    : language === 'python'
+      ? /(^|\/)(test|tests)(\/|$)/i.test(rel)
+      : /(^|\/)(test|tests|__tests__)(\/|$)/i.test(rel);
+  const testPathCandidates = allCandidates.filter(likelyTestPath);
+  const candidates = testPathCandidates.length ? testPathCandidates : allCandidates;
+  const conftest = language === 'python'
+    ? candidates.find(rel => /(^|\/)conftest\.py$/i.test(rel))
+    : null;
+  const pickedExemplar = pickTestExemplar(repoRoot, candidates, language)?.path;
+  // Generated task tests are useful evidence only when no repository-owned
+  // test exists. Prefer the upstream suite so a previous FORGE run cannot
+  // teach the next run an already-generated mistake.
+  const exemplar = pickedExemplar && !/(^|\/)(forge_|task[-_]|generated)/i.test(pickedExemplar)
+    ? pickedExemplar
+    : null;
+  const ranked = [...new Set([
+    exemplar,
+    conftest,
+    ...candidates
+      .filter(rel => rel !== exemplar && rel !== conftest)
+      .sort((a, b) => {
+        const score = rel => {
+          const text = readTextSafe(path.join(repoRoot, rel), 6000);
+          let value = 0;
+          if (/^\s*(from|import|#include|const .*require|import\s)/m.test(text)) value += 3;
+          if (/pytest\.fixture|CliRunner|describe\s*\(|TEST\s*\(|assert\s*\(/.test(text)) value += 2;
+          if (/(^|\/)(test|tests|src\/test_lib_json)(\/|$)/i.test(rel)) value += 2;
+          if (/(forge_|task[-_]|generated)/i.test(rel)) value -= 8;
+          return value;
+        };
+        return score(b) - score(a);
+      })
+  ].filter(Boolean))].slice(0, 3);
+
+  const samples = [];
+  for (const rel of ranked) {
+    const content = readTextSafe(path.join(repoRoot, rel), 7000);
+    if (!content) continue;
+    const lines = content.split(/\r?\n/).slice(0, 90);
+    samples.push({ path: rel, content: lines.join('\n').slice(0, 3200) });
+  }
+  return samples;
+}
+
+function inferTestConventionGuidance(language, manifest, samples = []) {
+  const text = samples.map(sample => sample.content).join('\n');
+  const guidance = [];
+  if (language === 'python') {
+    guidance.push('Mirror the existing Python test import paths and pytest collection style exactly.');
+    if (/pytest\.fixture/.test(text)) guidance.push('Use only fixtures demonstrated by the samples or listed in availableFixtures.');
+    if (/CliRunner/.test(text)) guidance.push('Invoke Click commands through CliRunner rather than calling command objects directly.');
+    if (/pytest\.raises/.test(text)) guidance.push('Use pytest.raises with the repository exception style.');
+    if (/from\s+[^\s]+\s+import/.test(text)) guidance.push('Prefer the same from-module import form shown in the samples.');
+  } else if (language === 'cpp') {
+    guidance.push('Mirror the sample include paths, namespace, test entry point, and assertion style.');
+    if (/#include\s*[<"]json\/json\.h[>"]/.test(text)) guidance.push('Use the repository json/json.h include and its actual parsing APIs; do not invent convenience parse helpers.');
+    if (/\bassert\s*\(/.test(text)) guidance.push('Use standalone assertions and return 0, matching the existing executable test style.');
+    if (/namespace\s+Json/.test(text)) guidance.push('Keep new APIs in the namespace used by the repository tests.');
+  } else {
+    guidance.push(`Mirror the repository ${manifest?.moduleSystem || 'module'} imports, test blocks, and assertion library shown in the samples.`);
+    if (/\bdescribe\s*\(/.test(text)) guidance.push('Keep the existing describe/it or describe/test nesting and lifecycle hooks.');
+    if (/\bexpect\s*\(/.test(text)) guidance.push('Use the repository assertion API rather than introducing another test dependency.');
+    if (/\brequire\s*\(/.test(text)) guidance.push('Preserve CommonJS require/module resolution where shown.');
+  }
+  return guidance;
 }
 
 function extractAvailableTestFixtures(repoRoot, files = [], language = 'javascript') {
@@ -350,7 +429,13 @@ function buildDynamicExecutionPlan(repoRoot, language, manifest, files = [], tes
         command: 'node -e \'const p=require("./package.json");const w=Array.isArray(p.workspaces)?p.workspaces:(p.workspaces&&p.workspaces.packages)||["packages/*"];require("fs").writeFileSync("pnpm-workspace.yaml","packages:\\n"+w.map(x=>"  - "+JSON.stringify(x)).join("\\n")+"\\n");\''
       });
     }
-    if (manifest.packageManager === 'pnpm') {
+    if (manifest.packageManager === 'nub') {
+      installSteps.push({
+        id: 'js-nub-install',
+        description: 'Install dependencies with the repository-declared Nub package manager',
+        command: 'nub install --frozen-lockfile'
+      });
+    } else if (manifest.packageManager === 'pnpm') {
       const flags = '--no-frozen-lockfile --ignore-scripts --config.package-manager-strict=false --config.strict-store-pkg-content-check=false';
       installSteps.push({
         id: 'js-pnpm-install',
@@ -466,6 +551,49 @@ function summarizeDirectoryTree(files = []) {
     .map(([dir, count]) => ({ path: dir, fileCount: count }));
 }
 
+function readContextExcerpt(repoRoot, relativePath, patterns = [], maxLines = 90) {
+  const absolute = path.join(repoRoot, relativePath);
+  if (!fs.existsSync(absolute) || !fs.statSync(absolute).isFile()) return null;
+  const lines = fs.readFileSync(absolute, 'utf8').split(/\r?\n/);
+  const starts = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (patterns.some(pattern => pattern.test(lines[i]))) starts.push(i);
+  }
+  if (!starts.length) return null;
+  const selected = new Set();
+  for (const start of starts.slice(0, 8)) {
+    for (let i = Math.max(0, start - 3); i < Math.min(lines.length, start + maxLines); i++) selected.add(i);
+  }
+  const excerpt = [...selected].sort((a, b) => a - b).map(i => `${i + 1}: ${lines[i]}`).join('\n');
+  return { path: relativePath, excerpt: excerpt.slice(0, 12000) };
+}
+
+function buildApiContext(repoRoot, language, manifest, tests) {
+  const candidates = [];
+  if (language === 'python') {
+    const source = manifest.sourceDir || 'src';
+    const root = manifest.importRoot || '';
+    const modulePath = source.endsWith(`/${root}`) || source === root ? source : `${source}/${root}`;
+    candidates.push(
+      [`${modulePath}/core.py`, [/^class\s+(Context|Command|Group)\b/, /^\s+def\s+(__init__|invoke|get_command)\b/]],
+      [`${modulePath}/command.py`, [/^class\s+\w*Command\b/, /^\s+def\s+(__init__|invoke)\b/]],
+      [`${modulePath}/testing.py`, [/^class\s+\w*(Runner|Context)\b/, /^\s+def\s+(invoke|isolation)\b/]]
+    );
+  } else if (language === 'cpp') {
+    candidates.push(['include/json/json.h', [/class\s+Value\b/, /parseFromStream/, /class\s+Reader/]]);
+  } else {
+    const entry = manifest.main || manifest.moduleEntry || 'index.js';
+    candidates.push([entry, [/class\s+\w+/, /function\s+\w+/, /module\.exports|export\s+/]]);
+  }
+  const excerpts = candidates.map(([file, patterns]) => readContextExcerpt(repoRoot, file, patterns)).filter(Boolean);
+  const exemplar = (tests || []).find(test => fs.existsSync(path.join(repoRoot, test)));
+  if (exemplar) {
+    const testContext = readContextExcerpt(repoRoot, exemplar, [/^(?:def|function|describe|it|test)\b/, /fixture|CliRunner|Context\(/]);
+    if (testContext) excerpts.push(testContext);
+  }
+  return { purpose: 'Repository API contracts captured during intake; use only for repair grounding.', excerpts };
+}
+
 function profileRepository(repo = {}) {
   const repoRoot = repo.path ? path.resolve(repo.path) : null;
   const language = String(repo.language || 'javascript').toLowerCase();
@@ -477,7 +605,7 @@ function profileRepository(repo = {}) {
       manifest: { ecosystem: language, packageName: repo.source || 'unknown', packageManager: 'unknown', moduleSystem: 'unknown', testRunner: 'unknown', dependencies: [], devDependencies: [] },
       publicApi: { entrypoints: [], alreadyImplementedSymbols: [] },
       directoryTree: summarizeDirectoryTree(files),
-      testConventions: { testRunner: 'unknown', testFileCount: tests.length, testDirectory: 'tests', exemplar: null },
+      testConventions: { testRunner: 'unknown', testFileCount: tests.length, testDirectory: 'tests', exemplar: null, samples: [], guidance: [] },
       dependencyGraph: { allowedRuntimeDeps: [], allowedTestDeps: [], localImportPrefix: '' }
     };
   }
@@ -491,7 +619,9 @@ function profileRepository(repo = {}) {
   const publicApi = extractPublicApi(repoRoot, language, manifest, files);
   const exemplar = pickTestExemplar(repoRoot, tests, language);
   const executionPlan = buildDynamicExecutionPlan(repoRoot, language, manifest, files, tests);
+  const apiContext = buildApiContext(repoRoot, language, manifest, tests);
   const testDir = executionPlan.targetLayout.testDirectory;
+  const testSamples = buildTestConventionSamples(repoRoot, tests, language);
 
   const localImportPrefix = language === 'python'
     ? `from ${manifest.importRoot}.<module> import <symbol>`
@@ -506,6 +636,7 @@ function profileRepository(repo = {}) {
     publicApi,
     directoryTree: summarizeDirectoryTree(files),
     executionPlan,
+    apiContext,
     testConventions: {
       testRunner: manifest.testRunner,
       testCommand: executionPlan.baselineTestCmd,
@@ -514,7 +645,9 @@ function profileRepository(repo = {}) {
       testFilePattern: executionPlan.targetLayout.testFilePattern,
       testHarnessStyle: executionPlan.testHarnessStyle,
       availableFixtures: extractAvailableTestFixtures(repoRoot, files, language),
-      exemplar
+      exemplar,
+      samples: testSamples,
+      guidance: inferTestConventionGuidance(language, manifest, testSamples)
     },
     dependencyGraph: {
       packageManager: manifest.packageManager,

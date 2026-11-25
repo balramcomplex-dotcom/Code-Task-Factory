@@ -8,9 +8,15 @@ const ROOT = path.join(__dirname, '..');
 
 async function bootstrapNodeDependencies(repoPath, onLog = () => {}) {
   if (!fs.existsSync(path.join(repoPath, 'package.json'))) return null;
-  const isPnpm = fs.existsSync(path.join(repoPath, 'pnpm-lock.yaml')) || fs.existsSync(path.join(repoPath, 'pnpm-workspace.yaml'));
-  const isYarn = fs.existsSync(path.join(repoPath, 'yarn.lock'));
-  const mgr = isPnpm ? 'pnpm (workspace + build)' : isYarn ? 'yarn' : 'npm';
+  let declared = '';
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(repoPath, 'package.json'), 'utf8'));
+    declared = String(pkg.packageManager || '').split('@')[0].trim().toLowerCase();
+  } catch { /* use lockfiles */ }
+  const isNub = declared === 'nub';
+  const isPnpm = !isNub && (declared === 'pnpm' || fs.existsSync(path.join(repoPath, 'pnpm-lock.yaml')) || fs.existsSync(path.join(repoPath, 'pnpm-workspace.yaml')));
+  const isYarn = !isNub && (declared === 'yarn' || fs.existsSync(path.join(repoPath, 'yarn.lock')));
+  const mgr = isNub ? 'nub' : isPnpm ? 'pnpm (workspace + build)' : isYarn ? 'yarn' : 'npm';
   if (fs.existsSync(path.join(repoPath, 'node_modules'))) {
     onLog(`Dependencies already present in workspace (node_modules via ${mgr})`);
     return { manager: mgr, cached: true, durationMs: 0 };
@@ -18,7 +24,9 @@ async function bootstrapNodeDependencies(repoPath, onLog = () => {}) {
   const started = Date.now();
   onLog(`Installing repository dependencies via ${mgr}...`);
   console.log(`[DEPS_INSTALL] Bootstrapping ${mgr} dependencies in ${repoPath}`);
-  if (isPnpm) {
+  if (isNub) {
+    await exec('sh', ['-c', 'if ! command -v nub >/dev/null 2>&1; then curl -fsSL https://raw.githubusercontent.com/nubjs/nub/0ae8783f1f93763c56dfc827892cfb679e8a0a77/install.sh | bash -s -- 0.8.3; fi && (nub install --frozen-lockfile || pnpm install --no-frozen-lockfile --ignore-scripts --config.package-manager-strict=false --config.strict-store-pkg-content-check=false)'], { cwd: repoPath, timeout: 300000, maxBuffer: 8 * 1024 * 1024 });
+  } else if (isPnpm) {
     const wsYaml = path.join(repoPath, 'pnpm-workspace.yaml');
     if (!fs.existsSync(wsYaml) && fs.existsSync(path.join(repoPath, 'package.json'))) {
       try {

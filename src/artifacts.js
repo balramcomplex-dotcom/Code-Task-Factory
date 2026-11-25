@@ -121,13 +121,25 @@ function buildEnvironmentDockerfile(run) {
   const cloneStep = repoUrl
     ? `RUN git clone ${repoUrl} /workspace && git -C /workspace checkout ${commit}`
     : `COPY . /workspace`;
+  let declaredManager = '';
+  try {
+    const pkgPath = repo.path ? path.join(repo.path, 'package.json') : null;
+    const pkg = pkgPath && fs.existsSync(pkgPath) ? JSON.parse(fs.readFileSync(pkgPath, 'utf8')) : {};
+    declaredManager = String(pkg.packageManager || '').split('@')[0].trim().toLowerCase();
+  } catch { /* use lockfile fallback */ }
+  const nodeInstall = declaredManager === 'nub'
+    ? `(nub install --frozen-lockfile || pnpm install --no-frozen-lockfile --ignore-scripts --config.package-manager-strict=false --config.strict-store-pkg-content-check=false)`
+    : `pnpm install --no-frozen-lockfile --ignore-scripts --config.package-manager-strict=false --config.strict-store-pkg-content-check=false`;
+  const nodeBuild = declaredManager === 'nub'
+    ? `(nub run build || true)`
+    : `(pnpm --config.package-manager-strict=false run build || true)`;
   return [
     `FROM node:22-alpine`,
-    `RUN apk add --no-cache git && npm install -g pnpm@9`,
-    `ENV npm_config_package_manager_strict=false COREPACK_ENABLE_STRICT=0`,
+    `RUN apk add --no-cache git bash curl && npm install -g pnpm@9 && curl -fsSL https://raw.githubusercontent.com/nubjs/nub/0ae8783f1f93763c56dfc827892cfb679e8a0a77/install.sh | bash -s -- 0.8.3`,
+    `ENV npm_config_package_manager_strict=false COREPACK_ENABLE_STRICT=0 HOME=/root PATH="/root/.nub/bin:${'${PATH}'}"`,
     `WORKDIR /workspace`,
     cloneStep,
-    `RUN if [ -f pnpm-lock.yaml ] || [ -f pnpm-workspace.yaml ]; then if [ ! -f pnpm-workspace.yaml ] && [ -f package.json ]; then node -e 'const p=require("./package.json");const w=Array.isArray(p.workspaces)?p.workspaces:(p.workspaces&&p.workspaces.packages)||["packages/*"];require("fs").writeFileSync("pnpm-workspace.yaml","packages:\\n"+w.map(x=>"  - "+JSON.stringify(x)).join("\\n")+"\\n");'; fi && pnpm install --no-frozen-lockfile --ignore-scripts --config.package-manager-strict=false --config.strict-store-pkg-content-check=false && (pnpm --config.package-manager-strict=false run build || ([ -x node_modules/.bin/zshy ] && (cd packages/zod && ../../node_modules/.bin/zshy --project tsconfig.build.json) && (cd packages/mini && ../../node_modules/.bin/zshy --project tsconfig.build.json || true)) || true); elif [ -f yarn.lock ]; then yarn install; elif [ ! -d node_modules ] && [ -f package.json ]; then (npm ci --no-audit --no-fund || npm install --no-audit --no-fund); fi`,
+    `RUN if [ "${declaredManager}" = "nub" ]; then ${nodeInstall} && ${nodeBuild}; elif [ -f pnpm-lock.yaml ] || [ -f pnpm-workspace.yaml ]; then if [ ! -f pnpm-workspace.yaml ] && [ -f package.json ]; then node -e 'const p=require("./package.json");const w=Array.isArray(p.workspaces)?p.workspaces:(p.workspaces&&p.workspaces.packages)||["packages/*"];require("fs").writeFileSync("pnpm-workspace.yaml","packages:\\n"+w.map(x=>"  - "+JSON.stringify(x)).join("\\n")+"\\n");'; fi && ${nodeInstall} && ${nodeBuild}; elif [ -f yarn.lock ]; then yarn install; elif [ ! -d node_modules ] && [ -f package.json ]; then (npm ci --no-audit --no-fund || npm install --no-audit --no-fund); fi`,
     `ENV NODE_ENV=test`,
     ``
   ].join('\n');
@@ -153,6 +165,12 @@ function buildUnifiedPatchForTask(run, task) {
 function buildHarborTestScript(run, task, relTestFiles) {
   const lang = String(run.repository?.language || 'javascript').toLowerCase();
   const featureTargets = relTestFiles.join(' ');
+  let declaredManager = '';
+  try {
+    const pkgPath = run.repository?.path ? path.join(run.repository.path, 'package.json') : null;
+    const pkg = pkgPath && fs.existsSync(pkgPath) ? JSON.parse(fs.readFileSync(pkgPath, 'utf8')) : {};
+    declaredManager = String(pkg.packageManager || '').split('@')[0].trim().toLowerCase();
+  } catch { /* use npm fallback */ }
   if (lang === 'python') {
     const ignores = relTestFiles.map(f => `--ignore=${f}`).join(' ');
     return [
@@ -166,12 +184,13 @@ function buildHarborTestScript(run, task, relTestFiles) {
       ``
     ].join('\n');
   }
+  const baselineCommand = declaredManager === 'nub' ? 'nub run test' : 'npm test';
   return [
     `#!/usr/bin/env bash`,
     `set -uo pipefail`,
     `mkdir -p /logs/verifier`,
     `cd /workspace`,
-    `if ! npm test; then echo "0.0" > /logs/verifier/reward.txt; exit 0; fi`,
+    `if ! ${baselineCommand}; then echo "0.0" > /logs/verifier/reward.txt; exit 0; fi`,
     `if node --test ${featureTargets || 'tests.js'}; then echo "1.0" > /logs/verifier/reward.txt; else echo "0.0" > /logs/verifier/reward.txt; fi`,
     ``
   ].join('\n');
