@@ -308,9 +308,15 @@ async function runAgent(agent, prompt, input, outputFactory, llmConfig, progress
       : ' Do NOT use the "mocker" fixture (pytest-mock is not installed; use monkeypatch, capsys, or unittest.mock.patch).';
     const pyRule = isPy ? ` CRITICAL FOR PYTHON: Write pytest tests in the EXACT path given by specification.testFile. Import and test ONLY the exact NEW symbols listed in specification.exportedSymbols from the FULL submodule path of specification.targetModule (e.g. if targetModule is "${dep.sourceDir || 'src/click'}/custom_x.py", you MUST write "from ${dep.importRoot || 'click'}.custom_x import ..." — NEVER write "from ${dep.importRoot || 'click'} import ...").${fixturesHint} INVOCATION PATTERN RULE: Inspect referenceImplementation carefully — if the symbol under test returns or creates a click.Command / @click.command / @click.option CLI command, you MUST invoke it via Click's CliRunner().invoke(cmd, [...]) (or the "runner" fixture) and assert result.exit_code / result.output (NEVER call a click.Command directly like cmd() because that parses sys.argv and raises SystemExit). If it is a ParamType subclass or plain Python function/class, call its methods directly. Note that Click's ParamType.fail() raises click.BadParameter (not ValueError).` : '';
     const cppRule = isCpp ? ' CRITICAL FOR C++: Do NOT use GoogleTest (<gtest/gtest.h>) or Catch2 unless listed in allowedTestDeps. Write a standalone C++17 test file at specification.testFile that includes <cassert>, <iostream>, <sstream>, <json/json.h>, and specification.targetModule, defines an int main() function with assert(...) checks covering referenceImplementation, and returns 0 on success. Use only APIs actually present in the supplied jsoncpp headers and referenceImplementation: jsoncpp has no Json::parse(...) or Json::Value::parse(...); parse JSON text with Json::CharReaderBuilder plus Json::parseFromStream(...) or Json::Reader. Keep calls in the declared namespace (normally Json::). Do not assert that a constructor or method throws unless the referenceImplementation visibly throws that exact exception. Every opening parenthesis, brace, and assertion must be closed; mentally compile the complete file before returning it.' : '';
-    const newTestRule = ' Create a NEW dedicated, concise test file (under 120 lines, do NOT overwrite existing test files) that tests the new feature requirements independently. CRITICAL: Inspect referenceImplementation in the input and ensure every test call, argument list, return value assertion, and expected exception matches referenceImplementation 100% so the tests pass against referenceImplementation and fail when referenceImplementation is stashed or mutated.';
+    const newTestRule = input.repairFeedback
+      ? ' REPAIR TEST FILE: Replace the exact file at specification.testFile with a complete, concise test file. This is an intentional replacement of the previous generated test, not a request for a patch fragment.'
+      : ' Create a NEW dedicated, concise test file (under 120 lines, do NOT overwrite existing test files) that tests the new feature requirements independently.';
+    const referenceMatchRule = ' CRITICAL: Inspect only the implementation files in referenceImplementation and ensure every test call, argument list, return value assertion, and expected exception matches the implementation and frozen specification so the tests pass against referenceImplementation and fail when referenceImplementation is stashed or mutated.';
     const repairRule = input.repairFeedback ? ' A compact validationFailure is included in the input. Use it as the sole failure trace and fix that exact issue; do not expect duplicated traceback text in the instructions.' : '';
-    prompt = { ...prompt, system_prompt: `${prompt.system_prompt} Return JSON with taskId equal to specification.taskId, "dependencyAnalysis", and a "files" array containing ONLY tests for this task. Every item in files must be {path,content}; content must be complete, syntactically valid test code. Do not include implementation files, files for another task, commentary, markdown fences, or patch fragments.${depAnalysisRule}${newTestRule}${pyRule}${cppRule}${modRule}${runnerRule}${repairRule}` };
+    const collectionSetupRule = input.repairFeedback && /ERROR collecting|at setup of|during collection|fixture/i.test(String(input.repairFeedback))
+      ? ' COLLECTION/SETUP FAILURE REPAIR: The previous test file failed before test execution. Rewrite the complete test file now; do not preserve its decorators, fixture setup, imports, or invocation pattern merely because they were present. The replacement must import only the specified feature and must collect successfully before asserting behavior.'
+      : '';
+    prompt = { ...prompt, system_prompt: `${prompt.system_prompt} Return JSON with taskId equal to specification.taskId, "dependencyAnalysis", and a "files" array containing ONLY tests for this task. Every item in files must be {path,content}; content must be complete, syntactically valid test code. Do not include implementation files, files for another task, commentary, markdown fences, or patch fragments.${depAnalysisRule}${newTestRule}${referenceMatchRule}${pyRule}${cppRule}${modRule}${runnerRule}${repairRule}${collectionSetupRule}` };
   }
   if (signal?.aborted) throw new Error('Execution cancelled by operator');
   const selectedProvider = provider(llmConfig); const started = Date.now();
@@ -536,11 +542,17 @@ function readRepairBundle(repo, task) {
       return { path: path.relative(root, resolved), content: fs.readFileSync(resolved, 'utf8').slice(0, maxFileChars) };
     } catch { return null; }
   }).filter(Boolean);
+  const implementationPaths = task.implementationFiles?.length
+    ? task.implementationFiles
+    : (task.sourceFiles || []);
+  const testPaths = task.testFiles?.length
+    ? task.testFiles
+    : [task.testPath, task.specification?.testFile].filter(Boolean);
   return {
     // Keep the affected test complete where possible, but prevent a large
     // repository file from consuming the model's entire repair context.
-    implementationFiles: readFiles(task.implementationFiles || task.sourceFiles || [], 5000),
-    testFiles: readFiles(task.testFiles || (task.testPath ? [task.testPath] : []), 8000)
+    implementationFiles: readFiles(implementationPaths, 5000),
+    testFiles: readFiles(testPaths, 8000)
   };
 }
 
@@ -565,6 +577,13 @@ function collectFiles(output) {
     return Object.entries(output.fileContents).map(([filePath, content]) => ({ path: filePath, content }));
   }
   return [];
+}
+
+function isTestFilePath(filePath) {
+  const normalized = String(filePath || '').replace(/\\/g, '/');
+  return /(^|\/)(test|tests)(\/|$)/i.test(normalized)
+    || /(^|\/)(test_|spec_)/i.test(normalized)
+    || /\.(test|spec)\.[a-z0-9]+$/i.test(normalized);
 }
 
 function detectRepoConventions(repo) {
@@ -674,14 +693,19 @@ async function runBuildPipeline(repo, tasks, specifications, llmConfig = {}, pro
     const existingFiles = readSourceContext(repo, [task]);
     const taskFeedback = compactRepairFeedback(task.repairFeedback || repairFeedback || '');
     const repairBundle = taskFeedback ? readRepairBundle(repo, task) : null;
+    const collectionSetupFailure = taskFeedback && /ERROR collecting|at setup of|during collection|fixture/i.test(taskFeedback);
     const repairDirective = taskFeedback
-      ? 'REPAIR MODE: Rewrite the entire test file, not only the failing lines. Use the prior implementation, prior test file, frozen specification, and validation trace together. Remove the failing invocation or assertion and return a complete replacement test file that is executable against the replacement implementation. Do not return a patch fragment.'
+      ? collectionSetupFailure
+        ? 'REPAIR MODE: COLLECTION/SETUP FAILURE. Rewrite the entire test file from scratch. The previous file cannot be trusted to import, collect, construct fixtures, or invoke the API correctly. Return a complete replacement test file that collects successfully before exercising the frozen specification. Do not return a patch fragment.'
+        : 'REPAIR MODE: Rewrite the entire test file, not only the failing lines. Use the prior implementation, prior test file, frozen specification, and validation trace together. Remove the failing invocation or assertion and return a complete replacement test file that is executable against the replacement implementation. Do not return a patch fragment.'
       : '';
     const label = `${task.displayId || task.id} (${i + 1}/${tasks.length})`;
     // Pass the reference implementation from solution-coder into test-designer so feature test assertions
     // align 100% with the reference solution's exact parameter defaults, format strings, and exception types
     const patchForTask = codingPatches.find(p => p.taskId === task.id);
-    const referenceImplementation = (patchForTask?.files || []).map(f => ({ path: f.path, content: String(f.content || '').slice(0, 3500) }));
+    const referenceImplementation = (patchForTask?.files || [])
+      .filter(file => !isTestFilePath(file.path))
+      .map(f => ({ path: f.path, content: String(f.content || '').slice(0, 3500) }));
     const testerAgent = { ...get('test-designer'), name: `Test Designer · ${label}` };
     let run = await runAgent(
       testerAgent,

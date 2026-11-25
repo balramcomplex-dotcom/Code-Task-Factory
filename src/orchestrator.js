@@ -1674,6 +1674,9 @@ async function runValidateStage(runId) {
           ? rawOut.slice(rawOut.lastIndexOf(chainMarker) + chainMarker.length)
           : rawOut;
         const traceTail = focusedOut.slice(-1400);
+        const failureClass = /ERROR collecting|at setup of|during collection|fixture/i.test(rawOut)
+          ? 'TEST_COLLECTION_OR_SETUP'
+          : 'TEST_EXECUTION_OR_ASSERTION';
         const repoRoot = initial.repository?.path ? path.resolve(initial.repository.path) : null;
         let testSnippet = '';
         if (repoRoot && (task.testFiles || [])[0]) {
@@ -1682,7 +1685,7 @@ async function runValidateStage(runId) {
             try { testSnippet = `\nCurrent failing test file (${task.testFiles[0]}):\n${fs.readFileSync(tf, 'utf8').slice(0, 1400)}`; } catch { /* ignore */ }
           }
         }
-        taskRepairFeedback = `Gate "${firstFailed.checkName}" failed (exit ${firstFailed.exitCode ?? 1}):\n${traceTail}${testSnippet}`;
+        taskRepairFeedback = `Failure class: ${failureClass}\nGate "${firstFailed.checkName}" failed (exit ${firstFailed.exitCode ?? 1}):\n${traceTail}${testSnippet}`;
       }
 
       validatedTasks.push({
