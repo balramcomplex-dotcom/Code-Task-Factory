@@ -71,10 +71,10 @@ async function intakeRepository(input = {}, runId) {
   const identityKey = sourceUrl || requestedPath;
   let commit = `local-${crypto.createHash('sha256').update(identityKey).digest('hex').slice(0, 12)}`;
   try { commit = await command('git', ['rev-parse', 'HEAD'], sourceUrl ? localPath : requestedPath); } catch { /* local checkout may not have commits yet */ }
-  if (input.track === 'track1') validateTrack1Snapshot({ sourceUrl, source: sourceUrl || requestedPath, language }, commit);
   const files = filesIn(localPath);
   const eco = detectEcosystem(localPath);
   const language = eco.language;
+  if (input.track === 'track1') validateTrack1Snapshot({ sourceUrl, source: sourceUrl || requestedPath, language }, commit);
   const testCommands = eco.testCommands;
   const repositoryId = 'repo-' + crypto.createHash('sha256').update(identityKey).digest('hex').slice(0, 12);
   const displayName = repoDisplayName(sourceUrl, requestedPath, fixturePath);
