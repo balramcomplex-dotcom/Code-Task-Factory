@@ -238,7 +238,7 @@ async function runAgent(agent, prompt, input, outputFactory, llmConfig, progress
     const pyRule = isPy ? ` CRITICAL FOR PYTHON: Implement the feature in the EXACT path given by specification.targetModule using ONLY Python stdlib and the repository package ("${dep.importRoot || 'click'}"). Include EVERY stdlib import you reference (e.g. textwrap, re, json, os, pathlib). Export every exact name and signature listed in specification.exportedSymbols. If implementing a function/decorator that wraps a Python function, return a plain callable wrapper function (def wrapper(*args, **kwargs): return func(*args, **kwargs)) unless the spec explicitly requires returning a click.Command object. Give optional context/parameter arguments default values (e.g. param=None, ctx=None) so methods work whether called with 1 argument or full Click arguments. Do NOT modify existing large files.` : '';
     const cppRule = isCpp ? ' CRITICAL FOR C++: Implement the feature as a self-contained C++17 header file at specification.targetModule using standard C++17 headers and #include <json/json.h>. Define every class/function in specification.exportedSymbols inline (with header guards / #pragma once) so it compiles cleanly without modifying CMakeLists.txt.' : '';
     const additiveRule = ' CRITICAL SAFETY RULE: NEVER overwrite or truncate existing large repository files. Create the NEW self-contained feature module specified in specification.targetModule.';
-    const repairRule = input.repairFeedback ? ` Previous validation failed with: ${input.repairFeedback}. Fix this exact issue.` : '';
+    const repairRule = input.repairFeedback ? ' A compact validationFailure is included in the input. Use it as the sole failure trace and fix that exact issue; do not expect duplicated traceback text in the instructions.' : '';
     prompt = { ...prompt, system_prompt: `${prompt.system_prompt} Return JSON with taskId equal to specification.taskId and a files array containing ONLY files for this task. Every item must be {path,content}; content must be complete, syntactically valid source code. Do not include tests, files for another task, commentary, markdown fences, or patch fragments.${additiveRule}${pyRule}${cppRule}${modRule}${depsRule}${repairRule}` };
   }
   if (agent?.id === 'test-designer' && input?.mode === 'test-design' && prompt) {
@@ -256,12 +256,13 @@ async function runAgent(agent, prompt, input, outputFactory, llmConfig, progress
     const pyRule = isPy ? ` CRITICAL FOR PYTHON: Write pytest tests in the EXACT path given by specification.testFile. Import and test ONLY the exact NEW symbols listed in specification.exportedSymbols from the FULL submodule path of specification.targetModule (e.g. if targetModule is "${dep.sourceDir || 'src/click'}/custom_x.py", you MUST write "from ${dep.importRoot || 'click'}.custom_x import ..." — NEVER write "from ${dep.importRoot || 'click'} import ...").${fixturesHint} INVOCATION PATTERN RULE: Inspect referenceImplementation carefully — if the symbol under test returns or creates a click.Command / @click.command / @click.option CLI command, you MUST invoke it via Click's CliRunner().invoke(cmd, [...]) (or the "runner" fixture) and assert result.exit_code / result.output (NEVER call a click.Command directly like cmd() because that parses sys.argv and raises SystemExit). If it is a ParamType subclass or plain Python function/class, call its methods directly. Note that Click's ParamType.fail() raises click.BadParameter (not ValueError).` : '';
     const cppRule = isCpp ? ' CRITICAL FOR C++: Do NOT use GoogleTest (<gtest/gtest.h>) or Catch2 unless listed in allowedTestDeps. Write a standalone C++17 test file at specification.testFile that includes <cassert>, <iostream>, <json/json.h>, and specification.targetModule, defines an int main() function with assert(...) checks covering referenceImplementation, and returns 0 on success.' : '';
     const newTestRule = ' Create a NEW dedicated, concise test file (under 120 lines, do NOT overwrite existing test files) that tests the new feature requirements independently. CRITICAL: Inspect referenceImplementation in the input and ensure every test call, argument list, return value assertion, and expected exception matches referenceImplementation 100% so the tests pass against referenceImplementation and fail when referenceImplementation is stashed or mutated.';
-    const repairRule = input.repairFeedback ? ` Previous validation failed with: ${input.repairFeedback}. Fix this exact issue.` : '';
+    const repairRule = input.repairFeedback ? ' A compact validationFailure is included in the input. Use it as the sole failure trace and fix that exact issue; do not expect duplicated traceback text in the instructions.' : '';
     prompt = { ...prompt, system_prompt: `${prompt.system_prompt} Return JSON with taskId equal to specification.taskId, "dependencyAnalysis", and a "files" array containing ONLY tests for this task. Every item in files must be {path,content}; content must be complete, syntactically valid test code. Do not include implementation files, files for another task, commentary, markdown fences, or patch fragments.${depAnalysisRule}${newTestRule}${pyRule}${cppRule}${modRule}${runnerRule}${repairRule}` };
   }
   if (signal?.aborted) throw new Error('Execution cancelled by operator');
   const selectedProvider = provider(llmConfig); const started = Date.now();
-  progress({ stage: agent.stage, agentId: agent.id, agentName: agent.name, status: 'RUNNING', message: `${agent.name} started via ${selectedProvider}` });
+  const requestChars = String(prompt?.system_prompt || '').length + JSON.stringify(input || {}).length;
+  progress({ stage: agent.stage, agentId: agent.id, agentName: agent.name, status: 'RUNNING', message: `${agent.name} started via ${selectedProvider} · request ${requestChars} chars (~${Math.ceil(requestChars / 4)} prompt tokens)` });
   try {
     let result;
     let rawText = null;
@@ -463,20 +464,30 @@ function readSourceContext(repo, tasks) {
   }).filter(Boolean);
 }
 
+function compactRepairFeedback(feedback, maxChars = 6000) {
+  const text = String(feedback || '').trim();
+  if (text.length <= maxChars) return text;
+  const headChars = Math.floor(maxChars * 0.62);
+  const tailChars = maxChars - headChars;
+  return `${text.slice(0, headChars)}\n...[validation trace compacted by FORGE]...\n${text.slice(-tailChars)}`;
+}
+
 function readRepairBundle(repo, task) {
   if (!repo?.path) return { implementationFiles: [], testFiles: [] };
   const root = path.resolve(repo.path);
-  const readFiles = paths => [...new Set(paths || [])].map(raw => {
+  const readFiles = (paths, maxFileChars) => [...new Set(paths || [])].map(raw => {
     const resolved = path.isAbsolute(raw) ? raw : path.resolve(root, raw);
     if (!(resolved === root || resolved.startsWith(`${root}${path.sep}`)) || !fs.existsSync(resolved)) return null;
     try {
       if (!fs.statSync(resolved).isFile()) return null;
-      return { path: path.relative(root, resolved), content: fs.readFileSync(resolved, 'utf8').slice(0, 12000) };
+      return { path: path.relative(root, resolved), content: fs.readFileSync(resolved, 'utf8').slice(0, maxFileChars) };
     } catch { return null; }
   }).filter(Boolean);
   return {
-    implementationFiles: readFiles(task.implementationFiles || task.sourceFiles || []),
-    testFiles: readFiles(task.testFiles || (task.testPath ? [task.testPath] : []))
+    // Keep the affected test complete where possible, but prevent a large
+    // repository file from consuming the model's entire repair context.
+    implementationFiles: readFiles(task.implementationFiles || task.sourceFiles || [], 5000),
+    testFiles: readFiles(task.testFiles || (task.testPath ? [task.testPath] : []), 8000)
   };
 }
 
@@ -541,7 +552,7 @@ async function runBuildPipeline(repo, tasks, specifications, llmConfig = {}, pro
 
   for (let i = 0; i < tasks.length; i++) {
     const task = tasks[i];
-    const taskFeedback = task.repairFeedback || repairFeedback || '';
+    const taskFeedback = compactRepairFeedback(task.repairFeedback || repairFeedback || '');
     const repairBundle = taskFeedback ? readRepairBundle(repo, task) : null;
     const repairDirective = taskFeedback
       ? 'REPAIR MODE: Rewrite the complete implementation and test bundle from scratch. Treat the prior files below as context only; do not preserve a failing call, assertion, signature, import, or fixture merely because it already exists. Return complete replacement files for every affected implementation and test path. The replacement test file must be executable against the replacement implementation and the frozen specification.'
@@ -558,7 +569,7 @@ async function runBuildPipeline(repo, tasks, specifications, llmConfig = {}, pro
     let run = await runAgent(
       coderAgent,
       prompt('solution-coder'),
-      { mode: 'implementation', repository: repo.sourceCommit, repositoryLanguage: repo.language, moduleSystem: conventions.moduleSystem, testRunner: conventions.testRunner, installedDependencies: conventions.installedDependencies, dependencyGraph: staticProfile.dependencyGraph, manifest: staticProfile.manifest, fileList, repairFeedback: taskFeedback, repairDirective, priorBundle: repairBundle, specification: spec, existingFiles },
+      { mode: 'implementation', repository: repo.sourceCommit, repositoryLanguage: repo.language, moduleSystem: conventions.moduleSystem, testRunner: conventions.testRunner, installedDependencies: conventions.installedDependencies, dependencyGraph: staticProfile.dependencyGraph, manifest: taskFeedback ? { ecosystem: staticProfile.manifest?.ecosystem, packageName: staticProfile.manifest?.packageName, importRoot: staticProfile.manifest?.importRoot, testRunner: staticProfile.manifest?.testRunner } : staticProfile.manifest, fileList: taskFeedback ? [] : fileList, repairFeedback: taskFeedback, repairDirective, priorBundle: repairBundle, specification: spec, existingFiles: taskFeedback ? [] : existingFiles },
       () => ({ patches: [{ taskId: task.id, files: task.sourceFiles || [], status: 'GENERATED' }] }),
       llmConfig,
       progress,
@@ -605,7 +616,7 @@ async function runBuildPipeline(repo, tasks, specifications, llmConfig = {}, pro
       acceptanceCriteria: task.checks || []
     };
     const existingFiles = readSourceContext(repo, [task]);
-    const taskFeedback = String(task.repairFeedback || repairFeedback || '').trim();
+    const taskFeedback = compactRepairFeedback(task.repairFeedback || repairFeedback || '');
     const repairBundle = taskFeedback ? readRepairBundle(repo, task) : null;
     const repairDirective = taskFeedback
       ? 'REPAIR MODE: Rewrite the entire test file, not only the failing lines. Use the prior implementation, prior test file, frozen specification, and validation trace together. Remove the failing invocation or assertion and return a complete replacement test file that is executable against the replacement implementation. Do not return a patch fragment.'
@@ -619,7 +630,7 @@ async function runBuildPipeline(repo, tasks, specifications, llmConfig = {}, pro
     let run = await runAgent(
       testerAgent,
       prompt('test-designer'),
-      { mode: 'test-design', repository: repo.sourceCommit, repositoryLanguage: repo.language, moduleSystem: conventions.moduleSystem, testRunner: conventions.testRunner, installedDependencies: conventions.installedDependencies, dependencyGraph: staticProfile.dependencyGraph, testConventions: staticProfile.testConventions, manifest: staticProfile.manifest, fileList, repairFeedback: taskFeedback, repairDirective, priorBundle: repairBundle, specification: spec, referenceImplementation, existingFiles },
+      { mode: 'test-design', repository: repo.sourceCommit, repositoryLanguage: repo.language, moduleSystem: conventions.moduleSystem, testRunner: conventions.testRunner, installedDependencies: conventions.installedDependencies, dependencyGraph: staticProfile.dependencyGraph, testConventions: staticProfile.testConventions, manifest: taskFeedback ? { ecosystem: staticProfile.manifest?.ecosystem, packageName: staticProfile.manifest?.packageName, importRoot: staticProfile.manifest?.importRoot, testRunner: staticProfile.manifest?.testRunner } : staticProfile.manifest, fileList: taskFeedback ? [] : fileList, repairFeedback: taskFeedback, repairDirective, priorBundle: repairBundle, specification, referenceImplementation, existingFiles: taskFeedback ? [] : existingFiles },
       () => ({ suites: [{ taskId: task.id, checks: task.checks || [], status: 'GENERATED' }] }),
       llmConfig,
       progress,
