@@ -996,6 +996,8 @@ button, input, select { font-family: inherit; }
   width: min(1140px, 96vw);
   max-height: 88vh;
   overflow: hidden;
+  display: flex;
+  flex-direction: column;
   background: var(--surface);
   border-radius: 18px;
   border: 2px solid var(--red);
@@ -1036,6 +1038,7 @@ button, input, select { font-family: inherit; }
   min-height: 0;
   overflow: auto;
   padding-right: 4px;
+  flex: 1 1 auto;
 }
 .alert-advisor {
   background: var(--surface-soft);
@@ -1118,7 +1121,7 @@ button, input, select { font-family: inherit; }
 .task-repair-actions { display: grid; gap: 7px; margin-top: 16px; padding: 12px 14px; border: 1px solid #f0b0a7; border-radius: 10px; background: #fff8f5; }
 .task-repair-help { color: var(--muted); font-size: 12px; }
 .task-repair-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
-.alert-actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 18px -24px -24px; padding: 16px 24px 24px; border-top: 1px solid var(--border); background: var(--surface); position: sticky; bottom: 0; z-index: 2; }
+.alert-actions { display: flex; flex-wrap: wrap; gap: 10px; flex: 0 0 auto; margin: 18px -24px -24px; padding: 16px 24px 24px; border-top: 1px solid var(--border); background: var(--surface); z-index: 2; }
 
 .empty-box {
   padding: 28px;
