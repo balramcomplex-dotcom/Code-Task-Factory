@@ -800,7 +800,10 @@ async function startRun(input = {}) {
   writeRawRuns(runs);
 
   if (executionMode === 'auto_pilot') {
-    runDiscoveryStage(runId, llmConfig).catch(err => handleStageFailure(runId, 'DISCOVERY', err));
+    // Auto-Pilot enters through the same canonical dispatcher as every later
+    // advance/retry/restart. This keeps intake -> discovery behavior identical
+    // to Step-by-Step; Auto-Pilot only decides whether to continue afterward.
+    executeAutoPilotFrom(runId, 'DISCOVERY', llmConfig).catch(err => handleStageFailure(runId, 'DISCOVERY', err));
   } else {
     updateRun(runId, r => {
       r.status = 'READY';
@@ -2016,7 +2019,10 @@ async function recover(runId, action, payload = {}) {
       r.tasks = (r.tasks || []).map(t => t.status === 'ACCEPTED' ? t : { ...t, retryAttempt: (t.retryAttempt || 0) + 1, status: 'REPAIR_PENDING' });
       pushEvent(r, { stage: 'BUILD', status: 'RUNNING', message: `Policy repair triggered (limit ${maxRepair}) with diagnostic feedback` });
     });
-    executeAutoPilotFrom(runId, 'BUILD', llm).catch(err => handleStageFailure(runId, 'BUILD', err));
+    const runner = run.executionMode !== 'step_by_step'
+      ? executeAutoPilotFrom(runId, 'BUILD', llm)
+      : runStageById(runId, 'BUILD', llm);
+    runner.catch(err => handleStageFailure(runId, 'BUILD', err));
     await new Promise(resolve => setImmediate(resolve));
     return getRun(runId);
   }
@@ -2048,7 +2054,10 @@ async function recover(runId, action, payload = {}) {
       r.status = 'VALIDATED';
       pushEvent(r, { stage: 'VALIDATE', status: 'COMPLETED', message: `Quarantined failing tasks; continuing to PACKAGE with ${r.accepted} accepted task(s)` });
     });
-    executeAutoPilotFrom(runId, 'PACKAGE', run.llm || {}).catch(err => handleStageFailure(runId, 'PACKAGE', err));
+    const runner = run.executionMode !== 'step_by_step'
+      ? executeAutoPilotFrom(runId, 'PACKAGE', run.llm || {})
+      : runStageById(runId, 'PACKAGE', run.llm || {});
+    runner.catch(err => handleStageFailure(runId, 'PACKAGE', err));
     await new Promise(resolve => setImmediate(resolve));
     return getRun(runId);
   }
