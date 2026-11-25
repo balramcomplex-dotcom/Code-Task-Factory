@@ -1272,7 +1272,8 @@ function renderStageFooter() {
     <div class="footer-gates">${gatesHtml}</div>
     <div class="footer-actions">
       ${isBlockedRun && !m.isRunning
-        ? `<button id="restartBlockedFooterBtn" type="button" class="btn btn-coral">↻ Restart blocked run from ${escapeHtml(m.currentStation)}</button>`
+        ? `${m.currentStation === 'BUILD' ? '<button id="restartSpecifyFooterBtn" type="button" class="btn btn-subtle">↻ Restart from 03 Specify</button>' : ''}
+           <button id="restartBlockedFooterBtn" type="button" class="btn btn-coral">↻ Restart blocked run from ${escapeHtml(m.currentStation)}</button>`
         : !m.isRunning && m.currentStation !== 'INTAKE' && m.currentStation !== 'DISCOVERY'
         ? `<button id="restartStageBtn" type="button" class="btn btn-subtle">Restart ${escapeHtml(m.currentStation)}</button>`
         : ''}
@@ -1290,6 +1291,7 @@ function renderStageFooter() {
   $('#footerReturnBtn')?.addEventListener('click', () => { state.viewingStation = m.currentStation; renderAll(); });
   $('#footerNewRunBtn')?.addEventListener('click', startNewRunForm);
   $('#restartStageBtn')?.addEventListener('click', () => handleRecover('RESTART_FROM_STAGE', { station: m.currentStation }));
+  $('#restartSpecifyFooterBtn')?.addEventListener('click', () => handleRecover('RESTART_FROM_SPECIFY'));
   $('#restartBlockedFooterBtn')?.addEventListener('click', () => handleRecover('RESTART_FROM_STAGE', { station: m.currentStation }));
 }
 
