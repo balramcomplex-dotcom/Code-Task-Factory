@@ -327,7 +327,26 @@ function computeMachineState(run) {
 
 function enrichRun(run) {
   if (!run) return run;
-  return { ...run, machine: computeMachineState(run) };
+  const events = run.events || [];
+  const tasks = (run.tasks || []).map(task => {
+    const existing = task.pipeline || {};
+    const codingFiles = task.implementationFiles?.length ? task.implementationFiles : (task.buildOutputs?.coding?.acceptedFiles || []);
+    const testingFiles = task.testFiles?.length ? task.testFiles : (task.buildOutputs?.testing?.acceptedFiles || []);
+    const compileEvent = events.find(event => event.stage === 'COMPILE_BUILD' && event.taskId === task.id && event.status === 'COMPLETED');
+    return {
+      ...task,
+      pipeline: {
+        ...existing,
+        specification: existing.specification || (task.specification ? { status: 'COMPLETED' } : undefined),
+        coding: existing.coding || (codingFiles.length ? { status: 'COMPLETED', fileCount: codingFiles.length, files: codingFiles } : undefined),
+        testing: existing.testing || (testingFiles.length ? { status: 'COMPLETED', fileCount: testingFiles.length, files: testingFiles } : undefined),
+        compile: existing.compile || (compileEvent ? { status: 'COMPLETED' } : undefined),
+        validation: existing.validation || (task.validation?.status ? { status: task.validation.status, passedGates: (task.validation.checks || []).filter(c => c.status === 'PASS').length, totalGates: (task.validation.checks || []).length } : undefined),
+        packaging: existing.packaging || (run.package && (task.status === 'ACCEPTED' || task.status === 'VALIDATED') ? { status: 'COMPLETED', packagePath: run.package.path } : undefined)
+      }
+    };
+  });
+  return { ...run, tasks, machine: computeMachineState({ ...run, tasks }) };
 }
 
 function isFixtureRepo(repository) {
@@ -1388,6 +1407,11 @@ async function runBuildStage(runId, configuredLlm = {}) {
           mutantPath: tpl.mutantPath,
           implementationFiles: [tpl.solutionPath],
           testFiles: [tpl.testPath],
+          pipeline: {
+            ...(task.pipeline || {}),
+            coding: { status: 'COMPLETED', fileCount: 1, files: [tpl.solutionPath] },
+            testing: { status: 'COMPLETED', fileCount: 1, files: [tpl.testPath] }
+          },
           artifacts: taskArtifacts,
           status: 'TESTING'
         });
@@ -1432,6 +1456,7 @@ async function runBuildStage(runId, configuredLlm = {}) {
           implementationFiles: taskImplFiles,
           testFiles: taskTestFiles,
           buildOutputs: liveTask?.buildOutputs || task.buildOutputs,
+          pipeline: liveTask?.pipeline || task.pipeline,
           artifacts: taskArtifacts,
           status: taskImplFiles.length ? 'TESTING' : 'REPAIR_PENDING'
         });
