@@ -57,6 +57,11 @@
           <button id="reopenAlertBtn" type="button" class="btn btn-danger btn-sm">Inspect Blocker &amp; Recover</button>
         </div>
 
+        <div id="minimizedProgressBar" class="inspection-banner" hidden>
+          <span id="minimizedProgressText">⟳ Orchestrator Pipeline Running</span>
+          <button id="reopenProgressBtn" type="button" class="btn btn-dark btn-sm">Show Pipeline Progress</button>
+        </div>
+
         <main id="stageCanvas" class="stage-canvas" aria-live="polite"></main>
 
         <footer id="stageFooter" class="stage-footer"></footer>
@@ -69,6 +74,7 @@
             <div style="display:flex;align-items:center;gap:8px;margin-top:4px;">
               <h3 id="drawerRunId" style="margin:0;">No run selected</h3>
               <span class="ctx-pill ctx-status" id="ctxStatus">READY</span>
+              <button id="drawerProgressBtn" type="button" class="btn btn-subtle btn-sm" style="padding:2px 8px;font-size:10.5px;" hidden>Pipeline Checklist</button>
             </div>
             <div id="drawerRunMeta" style="margin-top:4px;font:500 11px var(--mono);color:var(--muted);"></div>
           </div>

@@ -1456,28 +1456,26 @@ function renderAlertModal() {
 
 function renderProgressModal() {
   const root = $('#progressModalRoot');
+  const minBar = $('#minimizedProgressBar');
+  const minText = $('#minimizedProgressText');
+  const drawerBtn = $('#drawerProgressBtn');
   if (!root) return;
+
   const run = state.bootstrappingRun || state.run;
   const isIntakeBootstrapping = Boolean(state.bootstrappingIntake);
   const station = run?.machine?.currentStation;
-  const isDiscoveryRunning = run?.status === 'RUNNING' && station === 'DISCOVERY';
-  const isBuildOrValidateRunning = run?.status === 'RUNNING' && (station === 'BUILD' || station === 'VALIDATE');
+  const isRunActive = isIntakeBootstrapping || run?.status === 'RUNNING';
 
-  if (!isIntakeBootstrapping && !isDiscoveryRunning && !isBuildOrValidateRunning) {
-    state.minimizedProgressKey = null;
+  if (!isRunActive) {
+    state.forceShowProgressModal = false;
     root.innerHTML = '';
-    return;
-  }
-
-  const progressKey = isIntakeBootstrapping ? 'INTAKE_BOOT' : `${run?.id}:${station}:${run?.stage}`;
-  if (state.minimizedProgressKey === progressKey) {
-    root.innerHTML = '';
+    if (minBar) minBar.hidden = true;
+    if (drawerBtn) drawerBtn.hidden = true;
     return;
   }
 
   const events = (run?.events || []).slice(-18);
   const hasPinnedCommit = Boolean(run?.repository?.sourceCommit);
-  const hasProfileEvent = events.some(e => e.stage === 'STATIC_PROFILE');
   const hasDepEvent = events.some(e => e.stage === 'DEPS_INSTALL');
   const hasCompileEvent = events.some(e => e.stage === 'COMPILE_BUILD');
   const hasBaselineDone = Boolean(run?.repository?.baseline?.status && run.repository.baseline.status !== 'RUNNING');
@@ -1506,6 +1504,15 @@ function renderProgressModal() {
       { label: '3. Compile & Baseline Test Suite', status: 'done' },
       { label: '4. Repository Analyst & Task Planner', status: 'running' }
     ];
+  } else if (!isIntakeBootstrapping && station === 'SPECIFY') {
+    title = `Freezing Executable Task Specifications (${run?.stage || 'SPECIFY'})`;
+    percent = 50;
+    steps = [
+      { label: '1. Static Profile & Dependency Graph', status: 'done' },
+      { label: '2. Specification Writer Agent', status: 'running' },
+      { label: '3. Target Module & Test Contract Freeze', status: 'running' },
+      { label: '4. Ready for Solution Coder & Test Designer', status: 'pending' }
+    ];
   } else if (!isIntakeBootstrapping && station === 'BUILD') {
     title = `Building Feature Code, Compiling & Generating Tests (${run?.stage || 'BUILD'})`;
     percent = hasCompileEvent ? 90 : (run?.stage === 'TESTING' ? 68 : 38);
@@ -1529,12 +1536,30 @@ function renderProgressModal() {
     ];
   }
 
+  const activeStep = steps.find(s => s.status === 'running') || steps[steps.length - 1];
+  if (drawerBtn) drawerBtn.hidden = false;
+
+  // Auto-open ONLY during Initial Intake Bootstrap (Clone + Dependency Install + Compile + Baseline),
+  // OR when the operator explicitly clicks "Show Pipeline Progress" / "Pipeline Checklist".
+  // Never auto-cover Station 04 BUILD (while Solution Coder is writing code) or Station 05 VALIDATE!
+  const shouldShowModal = (isIntakeBootstrapping && !state.minimizedIntakeModal) || Boolean(state.forceShowProgressModal);
+
+  if (!shouldShowModal) {
+    root.innerHTML = '';
+    if (minBar) {
+      minBar.hidden = false;
+      if (minText) minText.textContent = `⟳ ${title} · ${activeStep?.label || ''} (${percent}%)`;
+    }
+    return;
+  }
+
+  if (minBar) minBar.hidden = true;
+
   const recentLogs = events.length
     ? events.slice(-10).map(e => `[${e.stage || 'ORCH'}] ${e.message}`)
     : [`[INTAKE] Initializing workspace for ${state.intakeForm?.repositoryUrl || state.intakeForm?.localPath || 'repository'}...`];
 
   const repoName = run?.repository?.source || state.intakeForm?.repositoryUrl || state.intakeForm?.localPath || 'repository';
-  const activeStep = steps.find(s => s.status === 'running') || steps[steps.length - 1];
 
   root.innerHTML = `
     <div class="alert-modal" role="dialog" aria-modal="true" aria-labelledby="progressModalTitle">
@@ -1595,8 +1620,9 @@ function renderProgressModal() {
 
   root.querySelectorAll('[data-minimize-progress]').forEach(btn => {
     btn.onclick = () => {
-      state.minimizedProgressKey = progressKey;
-      root.innerHTML = '';
+      state.minimizedIntakeModal = true;
+      state.forceShowProgressModal = false;
+      renderProgressModal();
     };
   });
 }
@@ -1780,7 +1806,8 @@ async function handleStartRun() {
   state.busyAction = true;
   state.bootstrappingIntake = true;
   state.bootstrappingRun = null;
-  state.minimizedProgressKey = null;
+  state.minimizedIntakeModal = false;
+  state.forceShowProgressModal = false;
   const previousTopRunId = state.runs?.[0]?.id || null;
   renderStageFooter();
   renderProgressModal();
@@ -2059,6 +2086,14 @@ $('#reopenAlertBtn').onclick = () => {
     renderAlertModal();
   }
 };
+const reopenProgressModal = () => {
+  soundEngine.click();
+  state.minimizedIntakeModal = false;
+  state.forceShowProgressModal = true;
+  renderProgressModal();
+};
+$('#reopenProgressBtn')?.addEventListener('click', reopenProgressModal);
+$('#drawerProgressBtn')?.addEventListener('click', reopenProgressModal);
 
 async function init() {
   try {
