@@ -258,10 +258,9 @@ function computeMachineState(run) {
     canAdvance = Boolean(run.repository?.sourceCommit) && !isRunning;
     nextActionLabel = 'Start Discovery →';
   } else if (currentStation === 'DISCOVERY') {
-    gates = [
-      { label: 'Repository profiled', passed: proposals.length > 0, detail: `${proposals.length} proposals` },
-      { label: 'Proposals approved', passed: approvedProposals.length > 0, detail: `${approvedProposals.length} selected (target ${run.targetAccepted || 5})` }
-    ];
+    // Discovery status is represented by the proposal list and approval actions;
+    // do not duplicate it as footer gate pills.
+    gates = [];
     canAdvance = approvedProposals.length > 0 && !isRunning;
     nextActionLabel = executionMode === 'auto_pilot' ? 'Freeze & Run Auto-Pilot →' : 'Freeze & Generate Specs →';
   } else if (currentStation === 'SPECIFY') {
