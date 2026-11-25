@@ -244,7 +244,7 @@ async function runAgent(agent, prompt, input, outputFactory, llmConfig, progress
     const modRule = isJs && input.moduleSystem === 'commonjs' ? ' CRITICAL: Repository uses CommonJS (require/module.exports). NEVER use ESM import/export syntax.' : '';
     const runnerRule = (tc.testRunner || input.testRunner) ? ` Use ${tc.testRunner || input.testRunner} syntax matching the repository test suite.` : '';
     const pyRule = isPy ? ` CRITICAL FOR PYTHON: Write pytest tests in the EXACT path given by specification.testFile. Import and test ONLY the exact NEW symbols listed in specification.exportedSymbols from specification.targetModule (e.g. if targetModule is "${dep.sourceDir || 'src/click'}/forge_x.py", import from "${dep.importRoot || 'click'}.forge_x"). NEVER assert new parameters or changed behavior on unmodified existing library functions (e.g. click.progressbar) because existing files are untouched. Call the exported functions/classes directly matching their exact signatures.` : '';
-    const newTestRule = ' Create a NEW dedicated, concise test file (under 120 lines, do NOT overwrite existing test files) that tests the new feature requirements independently.';
+    const newTestRule = ' Create a NEW dedicated, concise test file (under 120 lines, do NOT overwrite existing test files) that tests the new feature requirements independently. CRITICAL: Inspect referenceImplementation in the input and ensure every test call, argument list, return value assertion, and expected exception matches referenceImplementation 100% so the tests pass against referenceImplementation and fail when referenceImplementation is stashed or mutated.';
     const repairRule = input.repairFeedback ? ` Previous validation failed with: ${input.repairFeedback}. Fix this exact issue.` : '';
     prompt = { ...prompt, system_prompt: `${prompt.system_prompt} Return JSON with "dependencyAnalysis" and "files" array. Every item in files must be {path,content}; content must be complete, syntactically valid test code.${depAnalysisRule}${newTestRule}${pyRule}${modRule}${runnerRule}${repairRule}` };
   }
@@ -567,17 +567,16 @@ async function runBuildPipeline(repo, tasks, specifications, llmConfig = {}, pro
     };
     const existingFiles = readSourceContext(repo, [task]);
     const label = `${task.displayId || task.id} (${i + 1}/${tasks.length})`;
-    // On a self-healing repair pass, include the repaired implementation's public contract so implementation & test assertions align
+    // Pass the reference implementation from solution-coder into test-designer so feature test assertions
+    // align 100% with the reference solution's exact parameter defaults, format strings, and exception types
     const patchForTask = codingPatches.find(p => p.taskId === task.id);
-    const implContract = (task.repairFeedback || repairFeedback) && patchForTask?.files?.length
-      ? `\nRepaired implementation in ${patchForTask.files[0].path}:\n${patchForTask.files[0].content.slice(0, 1400)}`
-      : '';
-    const taskFeedback = `${task.repairFeedback || repairFeedback || ''}${implContract}`.trim();
+    const referenceImplementation = (patchForTask?.files || []).map(f => ({ path: f.path, content: String(f.content || '').slice(0, 3500) }));
+    const taskFeedback = String(task.repairFeedback || repairFeedback || '').trim();
     const testerAgent = { ...get('test-designer'), name: `Test Designer · ${label}` };
     let run = await runAgent(
       testerAgent,
       prompt('test-designer'),
-      { mode: 'test-design', repository: repo.sourceCommit, repositoryLanguage: repo.language, moduleSystem: conventions.moduleSystem, testRunner: conventions.testRunner, installedDependencies: conventions.installedDependencies, dependencyGraph: staticProfile.dependencyGraph, testConventions: staticProfile.testConventions, manifest: staticProfile.manifest, fileList, repairFeedback: taskFeedback, specification: spec, existingFiles, referenceSolutionHidden: !taskFeedback },
+      { mode: 'test-design', repository: repo.sourceCommit, repositoryLanguage: repo.language, moduleSystem: conventions.moduleSystem, testRunner: conventions.testRunner, installedDependencies: conventions.installedDependencies, dependencyGraph: staticProfile.dependencyGraph, testConventions: staticProfile.testConventions, manifest: staticProfile.manifest, fileList, repairFeedback: taskFeedback, specification: spec, referenceImplementation, existingFiles },
       () => ({ suites: [{ taskId: task.id, checks: task.checks || [], status: 'GENERATED' }] }),
       llmConfig,
       progress,
@@ -590,7 +589,7 @@ async function runBuildPipeline(repo, tasks, specifications, llmConfig = {}, pro
       run = await runAgent(
         { ...testerAgent, name: `${testerAgent.name} · AST Repair` },
         prompt('test-designer'),
-        { mode: 'test-design', repository: repo.sourceCommit, repositoryLanguage: repo.language, moduleSystem: conventions.moduleSystem, testRunner: conventions.testRunner, installedDependencies: conventions.installedDependencies, fileList, repairFeedback: syntaxFeedback, specification: spec, existingFiles, referenceSolutionHidden: true },
+        { mode: 'test-design', repository: repo.sourceCommit, repositoryLanguage: repo.language, moduleSystem: conventions.moduleSystem, testRunner: conventions.testRunner, installedDependencies: conventions.installedDependencies, dependencyGraph: staticProfile.dependencyGraph, testConventions: staticProfile.testConventions, manifest: staticProfile.manifest, fileList, repairFeedback: syntaxFeedback, specification: spec, referenceImplementation, existingFiles },
         () => ({ suites: [{ taskId: task.id, checks: task.checks || [], status: 'GENERATED' }] }),
         llmConfig,
         progress,

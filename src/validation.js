@@ -5,7 +5,7 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { query } = require('./db');
 const { loadValidationChecks } = require('./db-store');
-const { bootstrapNodeDependencies } = require('./baseline');
+const { bootstrapNodeDependencies, bootstrapPythonVenv } = require('./baseline');
 
 const exec = promisify(execFile);
 const ROOT = path.join(__dirname, '..');
@@ -117,8 +117,8 @@ function detectTestRunnerCommand(repoPath, testFiles, language = 'javascript', i
       const testScript = String(pkg.scripts?.test || '');
       if (deps.vitest || testScript.includes('vitest') || fs.existsSync(path.join(repoPath, 'pnpm-workspace.yaml'))) {
         const localVitest = path.join(repoPath, 'node_modules', '.bin', 'vitest');
-        if (fs.existsSync(localVitest)) return { bin: localVitest, args: ['run', ...relTests] };
-        return { bin: 'sh', args: ['-c', `(pnpm vitest run ${relTests.join(' ')} || npx vitest run ${relTests.join(' ')})`] };
+        if (fs.existsSync(localVitest)) return { bin: localVitest, args: ['run', '--no-typecheck', ...relTests] };
+        return { bin: 'sh', args: ['-c', `(pnpm vitest run --no-typecheck ${relTests.join(' ')} || npx vitest run --no-typecheck ${relTests.join(' ')})`] };
       }
       if (deps.jest || testScript.includes('jest')) {
         const localJest = path.join(repoPath, 'node_modules', '.bin', 'jest');
@@ -167,12 +167,21 @@ async function runDynamicTaskValidation(runId, task, profile, repository, onGate
   const allIgnoreTests = [...new Set([...relTestFiles, ...(allGeneratedTests || [])].filter(f => fs.existsSync(path.resolve(repoPath, f))))];
 
   let pyImage = null;
+  let pyVenvBin = null;
   if (isPython) {
     try {
-      pyImage = await ensurePythonValidationImage(runId, repoPath, onLog);
-    } catch (err) {
-      const fail = pushCheck({ checkName: 'baseline_integrity', command: 'docker build runner/Dockerfile.python', expectedExitCode: 0, exitCode: 1, status: 'FAIL', stdout: err.stdout || '', stderr: err.stderr || err.message, durationMs: 0 });
-      return persistValidation(runId, task, profile, [fail]);
+      const venv = await bootstrapPythonVenv(repoPath, onLog);
+      if (venv?.venvPy && fs.existsSync(venv.venvPy)) {
+        pyVenvBin = venv.venvPy;
+      }
+    } catch { /* fall back to Docker image */ }
+    if (!pyVenvBin) {
+      try {
+        pyImage = await ensurePythonValidationImage(runId, repoPath, onLog);
+      } catch (err) {
+        const fail = pushCheck({ checkName: 'baseline_integrity', command: 'docker build runner/Dockerfile.python', expectedExitCode: 0, exitCode: 1, status: 'FAIL', stdout: err.stdout || '', stderr: err.stderr || err.message, durationMs: 0 });
+        return persistValidation(runId, task, profile, [fail]);
+      }
     }
   } else if (repository.language === 'javascript') {
     try {
@@ -188,14 +197,18 @@ async function runDynamicTaskValidation(runId, task, profile, repository, onGate
   const runJsBaselineCheck = checkName => {
     const localVitest = path.join(repoPath, 'node_modules', '.bin', 'vitest');
     if (fs.existsSync(localVitest)) {
-      return execShellCheck(checkName, localVitest, ['run'], repoPath, 0, timeout);
+      return execShellCheck(checkName, localVitest, ['run', '--no-typecheck'], repoPath, 0, timeout);
     }
     if (baseBin === 'pnpm') {
       return execShellCheck(checkName, 'sh', ['-c', 'pnpm --config.package-manager-strict=false test || npx -y pnpm@9 --config.package-manager-strict=false test'], repoPath, 0, timeout);
     }
     return execShellCheck(checkName, baseBin, baseArgs, repoPath, 0, timeout);
   };
-  if (isPython && pyImage) {
+  if (isPython && pyVenvBin) {
+    const ignoreArgs = allIgnoreTests.flatMap(f => ['--ignore', f]);
+    const baseCheck = await execShellCheck('baseline_integrity', pyVenvBin, ['-m', 'pytest', '-x', '-q', ...ignoreArgs], repoPath, 0, timeout);
+    pushCheck(baseCheck);
+  } else if (isPython && pyImage) {
     const ignoreArgs = allIgnoreTests.flatMap(f => ['--ignore', f]);
     const baseCheck = await execShellCheck('baseline_integrity', 'docker', dockerPyArgs(pyImage, repoPath, ['-x', '-q', ...ignoreArgs]), ROOT, 0, timeout);
     pushCheck(baseCheck);
@@ -214,9 +227,11 @@ async function runDynamicTaskValidation(runId, task, profile, repository, onGate
     pushCheck(await runJsBaselineCheck('baseline_integrity'));
   }
 
-  const runner = isPython && pyImage
-    ? { bin: 'docker', args: dockerPyArgs(pyImage, repoPath, ['-x', '-q', ...relTestFiles]), cwd: ROOT }
-    : { ...detectTestRunnerCommand(repoPath, testFiles, repository.language, implFiles), cwd: repoPath };
+  const runner = isPython && pyVenvBin
+    ? { bin: pyVenvBin, args: ['-m', 'pytest', '-x', '-q', ...relTestFiles], cwd: repoPath }
+    : isPython && pyImage
+      ? { bin: 'docker', args: dockerPyArgs(pyImage, repoPath, ['-x', '-q', ...relTestFiles]), cwd: ROOT }
+      : { ...detectTestRunnerCommand(repoPath, testFiles, repository.language, implFiles), cwd: repoPath };
 
   // 2. Feature Discrimination (test suite must exist and FAIL against unmodified baseline)
   if (!testFiles.length) {
@@ -253,7 +268,11 @@ async function runDynamicTaskValidation(runId, task, profile, repository, onGate
   }
 
   // 4. Regression Safety (existing baseline test suite must still PASS with implementation in place)
-  if (isPython && pyImage) {
+  if (isPython && pyVenvBin) {
+    const ignoreArgs = allIgnoreTests.flatMap(f => ['--ignore', f]);
+    const regCheck = await execShellCheck('regression_safety', pyVenvBin, ['-m', 'pytest', '-x', '-q', ...ignoreArgs], repoPath, 0, timeout);
+    pushCheck(regCheck);
+  } else if (isPython && pyImage) {
     const ignoreArgs = allIgnoreTests.flatMap(f => ['--ignore', f]);
     const regCheck = await execShellCheck('regression_safety', 'docker', dockerPyArgs(pyImage, repoPath, ['-x', '-q', ...ignoreArgs]), ROOT, 0, timeout);
     pushCheck(regCheck);

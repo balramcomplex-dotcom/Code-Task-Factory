@@ -10,7 +10,7 @@ const exec = promisify(execFile);
 const ROOT = path.join(__dirname, '..');
 
 async function command(file, args, cwd) { const result = await exec(file, args, { cwd, maxBuffer: 2 * 1024 * 1024 }); return result.stdout.trim(); }
-function filesIn(root) { const found = []; const walk = dir => { for (const name of fs.readdirSync(dir)) { if (['.git', 'node_modules', 'data', '.forge-build'].includes(name)) continue; const full = path.join(dir, name); if (fs.statSync(full).isDirectory()) walk(full); else found.push(path.relative(root, full)); } }; walk(root); return found; }
+function filesIn(root) { const found = []; const walk = dir => { for (const name of fs.readdirSync(dir)) { if (['.git', 'node_modules', 'data', '.forge-build', '.forge-venv'].includes(name)) continue; const full = path.join(dir, name); if (fs.statSync(full).isDirectory()) walk(full); else found.push(path.relative(root, full)); } }; walk(root); return found; }
 
 function detectEcosystem(root) {
   const has = name => fs.existsSync(path.join(root, name));

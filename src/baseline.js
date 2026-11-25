@@ -29,7 +29,8 @@ async function bootstrapNodeDependencies(repoPath, onLog = () => {}) {
       } catch { /* ignore */ }
     }
     const env = { ...process.env, npm_config_package_manager_strict: 'false', COREPACK_ENABLE_STRICT: '0' };
-    await exec('sh', ['-c', '(pnpm install --no-frozen-lockfile --config.package-manager-strict=false || npx -y pnpm@9 install --no-frozen-lockfile --config.package-manager-strict=false) && (pnpm --config.package-manager-strict=false run build || npx -y pnpm@9 --config.package-manager-strict=false run build || true)'], { cwd: repoPath, env, timeout: 300000, maxBuffer: 8 * 1024 * 1024 });
+    const pnpmFlags = '--no-frozen-lockfile --ignore-scripts --config.package-manager-strict=false --config.strict-store-pkg-content-check=false';
+    await exec('sh', ['-c', `(pnpm install ${pnpmFlags} || npx -y pnpm@9 install ${pnpmFlags})`], { cwd: repoPath, env, timeout: 300000, maxBuffer: 8 * 1024 * 1024 });
   } else if (isYarn) {
     await exec('sh', ['-c', 'yarn install || corepack yarn install'], { cwd: repoPath, timeout: 300000, maxBuffer: 8 * 1024 * 1024 });
   } else {
@@ -39,6 +40,28 @@ async function bootstrapNodeDependencies(repoPath, onLog = () => {}) {
   onLog(`Installed ${mgr} dependencies in ${(durationMs / 1000).toFixed(1)}s`);
   console.log(`[DEPS_INSTALL] Completed ${mgr} install in ${durationMs}ms`);
   return { manager: mgr, cached: false, durationMs };
+}
+
+async function bootstrapPythonVenv(repoPath, onLog = () => {}) {
+  const venvPy = path.join(repoPath, '.forge-venv', 'bin', 'python');
+  const venvPip = path.join(repoPath, '.forge-venv', 'bin', 'pip');
+  if (fs.existsSync(venvPy)) {
+    onLog('Python virtual environment (.forge-venv) already present in workspace');
+    return { venvPy, cached: true, durationMs: 0 };
+  }
+  const started = Date.now();
+  onLog('Creating isolated Python virtual environment (.forge-venv) & installing dependencies (pip install -e . pytest)...');
+  console.log(`[DEPS_INSTALL] Creating .forge-venv in ${repoPath}`);
+  await exec('python3', ['-m', 'venv', '.forge-venv'], { cwd: repoPath, timeout: 120000 });
+  if (fs.existsSync(path.join(repoPath, 'requirements.txt'))) {
+    await exec(venvPip, ['install', '-q', '-r', 'requirements.txt'], { cwd: repoPath, timeout: 240000 }).catch(() => {});
+  }
+  await exec(venvPip, ['install', '-q', 'pytest'], { cwd: repoPath, timeout: 240000 });
+  await exec(venvPip, ['install', '-q', '-e', '.'], { cwd: repoPath, timeout: 240000 });
+  const durationMs = Date.now() - started;
+  onLog(`Installed Python package & pytest into .forge-venv in ${(durationMs / 1000).toFixed(1)}s`);
+  console.log(`[DEPS_INSTALL] Completed .forge-venv install in ${durationMs}ms`);
+  return { venvPy, cached: false, durationMs };
 }
 
 async function compileOrBuildRepository(repository, onLog = () => {}) {
@@ -86,7 +109,12 @@ async function compileOrBuildRepository(repository, onLog = () => {}) {
         onLog(`Compiling & building repository artifacts (${buildCmd})...`);
         console.log(`[COMPILE_BUILD] Running ${buildCmd} in ${repoPath}`);
         const env = { ...process.env, npm_config_package_manager_strict: 'false', COREPACK_ENABLE_STRICT: '0' };
-        await exec('sh', ['-c', isPnpm ? 'pnpm --config.package-manager-strict=false run build || npx -y pnpm@9 --config.package-manager-strict=false run build' : buildCmd], { cwd: repoPath, env, timeout: 240000, maxBuffer: 8 * 1024 * 1024 });
+        const zshyBin = path.join(repoPath, 'node_modules', '.bin', 'zshy');
+        if (fs.existsSync(zshyBin) && fs.existsSync(path.join(repoPath, 'packages', 'zod', 'tsconfig.build.json'))) {
+          await exec('sh', ['-c', '(cd packages/zod && ../../node_modules/.bin/zshy --project tsconfig.build.json) && (cd packages/mini && ../../node_modules/.bin/zshy --project tsconfig.build.json || true)'], { cwd: repoPath, env, timeout: 240000, maxBuffer: 8 * 1024 * 1024 });
+        } else {
+          await exec('sh', ['-c', isPnpm ? 'pnpm --config.package-manager-strict=false run build || npx -y pnpm@9 --config.package-manager-strict=false run build' : buildCmd], { cwd: repoPath, env, timeout: 240000, maxBuffer: 8 * 1024 * 1024 });
+        }
         const durationMs = Date.now() - started;
         onLog(`Compiled & built repository artifacts in ${(durationMs / 1000).toFixed(1)}s`);
         return { status: 'PASS', command: buildCmd, durationMs };
@@ -147,13 +175,27 @@ async function runBaseline(repository, runId = null, onLog = () => {}) {
   try {
     if (repository.language === 'javascript') {
       await bootstrapNodeDependencies(repository.path, onLog);
+    } else if (repository.language === 'python') {
+      await bootstrapPythonVenv(repository.path, onLog);
     }
     await compileOrBuildRepository(repository, onLog);
-    for (const step of steps) {
-      const [file, ...args] = step.split(/\s+/);
-      const result = await exec(file, args, { cwd: repository.path, timeout: 180000, maxBuffer: 8 * 1024 * 1024 });
+    const venvPy = path.join(repository.path, '.forge-venv', 'bin', 'python');
+    const localVitest = path.join(repository.path, 'node_modules', '.bin', 'vitest');
+    if (repository.language === 'python' && fs.existsSync(venvPy)) {
+      const result = await exec(venvPy, ['-m', 'pytest', '-x', '-q'], { cwd: repository.path, timeout: 180000, maxBuffer: 8 * 1024 * 1024 });
       stdout += result.stdout || '';
       stderr += result.stderr || '';
+    } else if (repository.language === 'javascript' && fs.existsSync(localVitest)) {
+      const result = await exec(localVitest, ['run', '--no-typecheck'], { cwd: repository.path, timeout: 180000, maxBuffer: 8 * 1024 * 1024 });
+      stdout += result.stdout || '';
+      stderr += result.stderr || '';
+    } else {
+      for (const step of steps) {
+        const [file, ...args] = step.split(/\s+/);
+        const result = await exec(file, args, { cwd: repository.path, timeout: 180000, maxBuffer: 8 * 1024 * 1024 });
+        stdout += result.stdout || '';
+        stderr += result.stderr || '';
+      }
     }
     return { status: 'PASS', command, exitCode: 0, stdout, stderr, durationMs: Date.now() - started, environmentDigest: `${repository.language || 'node'}-local` };
   } catch (error) {
@@ -175,4 +217,4 @@ async function runBaseline(repository, runId = null, onLog = () => {}) {
   }
 }
 
-module.exports = { runBaseline, bootstrapNodeDependencies, compileOrBuildRepository };
+module.exports = { runBaseline, bootstrapNodeDependencies, bootstrapPythonVenv, compileOrBuildRepository };
