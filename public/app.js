@@ -1408,7 +1408,7 @@ function renderAlertModal() {
   }
 
   const actionLabels = {
-    TRIGGER_REPAIR: { label: 'Trigger Policy Repair', cls: 'btn-coral' },
+    TRIGGER_REPAIR: { label: 'Repair all failed tasks', cls: 'btn-coral' },
     RETRY_STAGE: { label: `Retry ${blocker.station}`, cls: 'btn-primary' },
     RESTART_FROM_SPECIFY: { label: 'Restart from 03 Specify', cls: 'btn-subtle' },
     RESTART_FROM_BUILD: { label: 'Restart from 04 Build', cls: 'btn-subtle' },
@@ -1416,6 +1416,7 @@ function renderAlertModal() {
     DISMISS_ALERT: { label: 'Dismiss & Inspect Station', cls: 'btn-subtle' }
   };
   const blockerActions = [...new Set(blocker.allowedActions || [])];
+  const repairTasks = (run.tasks || []).filter(task => task.status === 'REPAIR_PENDING');
 
   const sevClass = `severity-${String(blocker.severity || 'BLOCKED').toLowerCase()}`;
   const advisorHtml = !isDiagnosing && diag
@@ -1488,6 +1489,15 @@ function renderAlertModal() {
             ${advisorHtml}
           </aside>
         </div>
+        ${repairTasks.length ? `
+          <div class="task-repair-actions">
+            <span class="card-kicker">TASK-SCOPED REPAIR</span>
+            <span class="task-repair-help">Repair only the failed task and preserve accepted tasks.</span>
+            <div class="task-repair-buttons">
+              ${repairTasks.map(task => `<button type="button" class="btn btn-coral btn-sm" data-recover="TRIGGER_TASK_REPAIR" data-task-id="${escapeHtml(task.id)}">Repair ${escapeHtml(task.displayId || task.id)}</button>`).join('')}
+            </div>
+          </div>
+        ` : ''}
         <div class="alert-actions">
           ${blockerActions.filter(act => act !== 'DISMISS_ALERT').map(act => {
             const meta = actionLabels[act] || { label: act, cls: 'btn-subtle' };
@@ -1501,7 +1511,7 @@ function renderAlertModal() {
   `;
 
   root.querySelectorAll('[data-recover]').forEach(btn => {
-    btn.onclick = () => handleRecover(btn.dataset.recover);
+    btn.onclick = () => handleRecover(btn.dataset.recover, btn.dataset.taskId ? { taskId: btn.dataset.taskId } : {});
   });
   root.querySelector('#restartBlockedRunBtn')?.addEventListener('click', () => {
     handleRecover('RESTART_FROM_STAGE', { station: blocker.station || 'BUILD' });

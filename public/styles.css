@@ -995,7 +995,7 @@ button, input, select { font-family: inherit; }
   position: relative;
   width: min(1140px, 96vw);
   max-height: 88vh;
-  overflow: auto;
+  overflow: hidden;
   background: var(--surface);
   border-radius: 18px;
   border: 2px solid var(--red);
@@ -1033,6 +1033,9 @@ button, input, select { font-family: inherit; }
   grid-template-columns: minmax(0, 1.15fr) minmax(320px, 0.85fr);
   gap: 20px;
   align-items: start;
+  min-height: 0;
+  overflow: auto;
+  padding-right: 4px;
 }
 .alert-advisor {
   background: var(--surface-soft);
@@ -1112,7 +1115,10 @@ button, input, select { font-family: inherit; }
 .alert-card h2 { margin: 6px 0 8px; font-size: 22px; letter-spacing: -0.02em; }
 .alert-cause { margin: 0 0 14px; font-size: 14px; color: var(--ink-soft); line-height: 1.5; }
 .alert-meta { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
-.alert-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--border); }
+.task-repair-actions { display: grid; gap: 7px; margin-top: 16px; padding: 12px 14px; border: 1px solid #f0b0a7; border-radius: 10px; background: #fff8f5; }
+.task-repair-help { color: var(--muted); font-size: 12px; }
+.task-repair-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.alert-actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 18px -24px -24px; padding: 16px 24px 24px; border-top: 1px solid var(--border); background: var(--surface); position: sticky; bottom: 0; z-index: 2; }
 
 .empty-box {
   padding: 28px;

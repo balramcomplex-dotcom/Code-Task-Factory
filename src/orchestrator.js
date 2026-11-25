@@ -1254,7 +1254,11 @@ async function runBuildStage(runId, configuredLlm = {}) {
     }));
 
     const repairFeedback = initial.repairFeedback || '';
-    const tasksToBuild = tasks.filter(t => t.status !== 'ACCEPTED');
+    const candidatesToBuild = tasks.filter(t => t.status !== 'ACCEPTED');
+    const targetedTasks = initial.repairTaskIds?.length
+      ? candidatesToBuild.filter(task => initial.repairTaskIds.includes(task.id))
+      : candidatesToBuild;
+    const tasksToBuild = targetedTasks.length ? targetedTasks : candidatesToBuild;
     const buildTargets = tasksToBuild.length ? tasksToBuild : tasks;
 
     // Build outputs are materialized task-by-task. This keeps the UI and workspace
@@ -1478,6 +1482,7 @@ async function runBuildStage(runId, configuredLlm = {}) {
 
     const updated = updateRun(runId, run => {
       run.tasks = updatedTasks;
+      run.repairTaskIds = null;
       run.agents = [...(run.agents || []), ...result.agents];
       run.stage = 'TESTING';
       run.currentStation = 'BUILD';
@@ -2044,6 +2049,41 @@ async function recover(runId, action, payload = {}) {
       r.repairFeedback = feedback;
       r.tasks = (r.tasks || []).map(t => t.status === 'ACCEPTED' ? t : { ...t, retryAttempt: (t.retryAttempt || 0) + 1, status: 'REPAIR_PENDING' });
       pushEvent(r, { stage: 'BUILD', status: 'RUNNING', message: `Policy repair triggered (limit ${maxRepair}) with diagnostic feedback` });
+    });
+    const runner = run.executionMode !== 'step_by_step'
+      ? executeAutoPilotFrom(runId, 'BUILD', llm)
+      : runStageById(runId, 'BUILD', llm);
+    runner.catch(err => handleStageFailure(runId, 'BUILD', err));
+    await new Promise(resolve => setImmediate(resolve));
+    return getRun(runId);
+  }
+
+  if (action === 'TRIGGER_TASK_REPAIR') {
+    const taskId = String(payload.taskId || '').trim();
+    const task = (run.tasks || []).find(item => item.id === taskId || item.displayId === taskId);
+    if (!task) throw new Error(`Task not found: ${taskId}`);
+    if (task.status === 'ACCEPTED' || task.status === 'VALIDATED') throw new Error(`${task.displayId || task.id} is already accepted`);
+    const maxRepair = run.maxRepairAttempts ?? 2;
+    if ((task.retryAttempt || 0) >= maxRepair) throw new Error(`${task.displayId || task.id} has reached the repair limit`);
+    const llm = resolveRunLlm(runId, payload.llm || {}, run.llm || {});
+    updateRun(runId, r => {
+      r.activeBlocker = null;
+      r.failureReason = null;
+      r.repairFeedback = '';
+      r.repairTaskIds = [task.id];
+      r.status = 'RUNNING';
+      r.stage = 'CODING';
+      r.currentStation = 'BUILD';
+      r.tasks = (r.tasks || []).map(item => item.id === task.id
+        ? {
+            ...item,
+            retryAttempt: (item.retryAttempt || 0) + 1,
+            status: 'REPAIR_PENDING',
+            pipeline: { ...(item.pipeline || {}), coding: { status: 'RUNNING' }, testing: { status: 'PENDING' } }
+          }
+        : item
+      );
+      pushEvent(r, { stage: 'BUILD', status: 'RUNNING', taskId: task.id, message: `Task-scoped repair started for ${task.displayId || task.id}` });
     });
     const runner = run.executionMode !== 'step_by_step'
       ? executeAutoPilotFrom(runId, 'BUILD', llm)
