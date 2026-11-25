@@ -5,6 +5,7 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { query } = require('./db');
 const { profileRepository } = require('./repo-profiler');
+const { validateTrack1Intake, validateTrack1Snapshot } = require('./track1');
 
 const exec = promisify(execFile);
 const ROOT = path.join(__dirname, '..');
@@ -40,6 +41,7 @@ function repoDisplayName(sourceUrl, requestedPath, fixturePath) {
 }
 
 async function intakeRepository(input = {}, runId) {
+  if (input.track === 'track1') validateTrack1Intake(input);
   const sourceUrl = input.repository_url ? String(input.repository_url).trim() : null;
   const ref = input.ref || 'main';
   const fixturePath = path.join(ROOT, 'fixture-repo');
@@ -69,6 +71,7 @@ async function intakeRepository(input = {}, runId) {
   const identityKey = sourceUrl || requestedPath;
   let commit = `local-${crypto.createHash('sha256').update(identityKey).digest('hex').slice(0, 12)}`;
   try { commit = await command('git', ['rev-parse', 'HEAD'], sourceUrl ? localPath : requestedPath); } catch { /* local checkout may not have commits yet */ }
+  if (input.track === 'track1') validateTrack1Snapshot({ sourceUrl, source: sourceUrl || requestedPath, language }, commit);
   const files = filesIn(localPath);
   const eco = detectEcosystem(localPath);
   const language = eco.language;

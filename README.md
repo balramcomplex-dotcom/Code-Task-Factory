@@ -15,6 +15,10 @@ npm start
 
 Open http://localhost:4173 and select **Start factory run**.
 
+## Track 1 mode
+
+To run against the competition contract, include `"track":"track1"` in the factory-run request. Track 1 accepts only `pallets/click`, `colinhacks/zod`, or `open-source-parsers/jsoncpp` from GitHub, records the full checked-out commit, requires at least five substantively distinct candidates and five selected tasks, and keeps the existing staged agent pipeline for specification, coding, testing, validation, and packaging. The default local mode remains available for fixture and custom-repository development.
+
 To enable real agent calls, set `GEMINI_LLM_KEY` in `.env`. The run records `gemini-generate-content` and the selected model. Without it, the run records `local-contract` mode explicitly.
 
 ## Implemented surfaces

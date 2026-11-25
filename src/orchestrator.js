@@ -26,6 +26,7 @@ const { runHarborOracle } = require('./oracle');
 const { verifyAndHealGeneratedSource } = require('./syntax-gate');
 const { runTaskValidation, runDynamicTaskValidation, appendOracleResult } = require('./validation');
 const { query } = require('./db');
+const { assertDistinctTrack1Proposals } = require('./track1');
 
 const ROOT = path.join(__dirname, '..');
 const DATA = path.join(ROOT, 'data');
@@ -306,6 +307,7 @@ function computeMachineState(run) {
 
   return {
     executionMode,
+    track: run.track || 'local',
     currentStation,
     stations,
     gates,
@@ -636,13 +638,14 @@ async function startRun(input = {}) {
     stage: 'INTAKE',
     currentStation: 'INTAKE',
     executionMode,
+    track: input.track || 'local',
     createdAt: new Date().toISOString(),
     repository: { source: targetLabel, sourceCommit: null, baseline: { status: 'RUNNING' } },
     policyId: policy.policy_id,
     validationProfileId: validationProfile.profile_id,
     validationProfile: validationProfile.name,
     validationChecks: validationProfile.checks_json,
-    targetAccepted: input.targetAccepted || policy.config_json.targetAccepted,
+    targetAccepted: input.track === 'track1' ? 5 : (input.targetAccepted || policy.config_json.targetAccepted),
     candidateBudget: policy.config_json.candidateBudget,
     maxRepairAttempts: policy.config_json.maxRepairAttempts,
     difficultyDistribution: policy.config_json.difficulty,
@@ -743,13 +746,14 @@ async function startRun(input = {}) {
     stage: 'DISCOVERY',
     currentStation: 'DISCOVERY',
     executionMode,
+    track: input.track || 'local',
     createdAt: new Date().toISOString(),
     repository,
     policyId: policy.policy_id,
     validationProfileId: validationProfile.profile_id,
     validationProfile: validationProfile.name,
     validationChecks: validationProfile.checks_json,
-    targetAccepted: input.targetAccepted || policy.config_json.targetAccepted,
+    targetAccepted: input.track === 'track1' ? 5 : (input.targetAccepted || policy.config_json.targetAccepted),
     candidateBudget: policy.config_json.candidateBudget,
     maxRepairAttempts: policy.config_json.maxRepairAttempts,
     difficultyDistribution: policy.config_json.difficulty,
@@ -854,6 +858,7 @@ async function runDiscoveryStage(runId, configuredLlm = {}) {
     }
 
     if (isCancelled(runId)) return getRun(runId);
+    if (input.track === 'track1') assertDistinctTrack1Proposals(proposals, 5);
 
     const agents = [result.analyst, result.planner].filter(Boolean);
     await persistAgentRuns(runId, agents);
