@@ -660,6 +660,14 @@ async function startRun(input = {}) {
     if (prof?.manifest) {
       pushEvent(r, { stage: 'STATIC_PROFILE', status: 'COMPLETED', message: `Static Profiler: ${prof.manifest.packageName} · manager=${prof.manifest.packageManager} · runner=${prof.manifest.testRunner} · publicSymbols=${prof.publicApi?.alreadyImplementedSymbols?.length || 0}` });
     }
+    if (prof?.executionPlan) {
+      const ep = prof.executionPlan;
+      pushEvent(r, {
+        stage: 'STATIC_PROFILE',
+        status: 'COMPLETED',
+        message: `Execution Plan Identified: ${ep.installSteps?.length || 0} install step(s) [${(ep.installSteps || []).map(s => s.id).join(' → ')}], ${ep.compileSteps?.length || 0} compile step(s) [${(ep.compileSteps || []).map(s => s.id).join(' → ')}], targetLayout=${ep.targetLayout?.targetModulePattern} + ${ep.targetLayout?.testFilePattern}`
+      });
+    }
   });
 
   const intakeDepLogs = [];

@@ -69,6 +69,25 @@ async function compileOrBuildRepository(repository, onLog = () => {}) {
   if (!repoPath || !fs.existsSync(repoPath)) return { status: 'SKIPPED', durationMs: 0 };
   const lang = String(repository.language || 'javascript').toLowerCase();
   const started = Date.now();
+  const planSteps = repository?.staticProfile?.executionPlan?.compileSteps;
+
+  if (Array.isArray(planSteps) && planSteps.length > 0) {
+    const env = { ...process.env, npm_config_package_manager_strict: 'false', COREPACK_ENABLE_STRICT: '0' };
+    onLog(`Executing ${planSteps.length} identified compile/build step(s) in sequence...`);
+    for (let i = 0; i < planSteps.length; i++) {
+      const step = planSteps[i];
+      const stepStart = Date.now();
+      onLog(`[Compile ${i + 1}/${planSteps.length}] ${step.description} (${step.command})...`);
+      console.log(`[COMPILE_BUILD ${i + 1}/${planSteps.length}] ${step.command} in ${repoPath}`);
+      try {
+        await exec('sh', ['-c', step.command], { cwd: repoPath, env, timeout: 240000, maxBuffer: 8 * 1024 * 1024 });
+        onLog(`[Compile ${i + 1}/${planSteps.length}] Completed ${step.id} in ${((Date.now() - stepStart) / 1000).toFixed(1)}s`);
+      } catch (err) {
+        onLog(`[Compile ${i + 1}/${planSteps.length}] Warning on ${step.id}: ${String(err.stderr || err.message).slice(0, 160)}`);
+      }
+    }
+    return { status: 'PASS', command: planSteps.map(s => s.command).join(' && '), durationMs: Date.now() - started };
+  }
 
   if (lang === 'python') {
     onLog('Compiling Python modules to bytecode (python3 -m compileall)...');

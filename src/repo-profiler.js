@@ -230,6 +230,204 @@ function pickTestExemplar(repoRoot, testFiles = [], language = 'javascript') {
   return best;
 }
 
+function discoverTestDirectory(files = [], tests = [], language = 'javascript', sourceDir = 'src') {
+  if (!tests.length) {
+    return language === 'python' ? 'tests' : language === 'cpp' ? 'src' : sourceDir;
+  }
+  // Group existing test files by their parent directory and pick the most populated unit-test directory
+  // preferring directories under the primary sourceDir when present (e.g. Vitest project roots)
+  const dirCounts = new Map();
+  for (const t of tests) {
+    const dir = path.posix.dirname(t.replace(/\\/g, '/'));
+    if (!dir || dir === '.') continue;
+    dirCounts.set(dir, (dirCounts.get(dir) || 0) + 1);
+  }
+  const ranked = [...dirCounts.entries()].sort((a, b) => {
+    const aInSrc = a[0].startsWith(sourceDir) ? 1 : 0;
+    const bInSrc = b[0].startsWith(sourceDir) ? 1 : 0;
+    if (aInSrc !== bInSrc) return bInSrc - aInSrc;
+    return b[1] - a[1];
+  });
+  return ranked[0]?.[0] || path.posix.dirname(tests[0]);
+}
+
+function buildDynamicExecutionPlan(repoRoot, language, manifest, files = [], tests = []) {
+  const testDir = discoverTestDirectory(files, tests, language, manifest.sourceDir);
+  const installSteps = [];
+  const compileSteps = [];
+  let baselineTestCmd = manifest.testCommand;
+  let singleTestCmdTemplate = '';
+  let testHarnessStyle = 'standard';
+
+  if (language === 'python') {
+    installSteps.push({
+      id: 'py-venv-create',
+      description: 'Create isolated Python virtual environment (.forge-venv)',
+      command: 'python3 -m venv .forge-venv'
+    });
+    if (files.includes('requirements.txt')) {
+      installSteps.push({
+        id: 'py-pip-requirements',
+        description: 'Install requirements.txt into .forge-venv',
+        command: '.forge-venv/bin/pip install -q -r requirements.txt'
+      });
+    }
+    installSteps.push({
+      id: 'py-pip-editable',
+      description: `Install ${manifest.packageName} in editable mode + pytest`,
+      command: '.forge-venv/bin/pip install -q pytest && .forge-venv/bin/pip install -q -e .'
+    });
+    const compileTarget = fs.existsSync(path.join(repoRoot, 'src')) ? 'src' : '.';
+    compileSteps.push({
+      id: 'py-bytecode-compile',
+      description: `Compile Python modules in ${compileTarget} to bytecode`,
+      command: `.forge-venv/bin/python -m compileall -q ${compileTarget}`
+    });
+    baselineTestCmd = '.forge-venv/bin/python -m pytest -x -q';
+    singleTestCmdTemplate = '.forge-venv/bin/python -m pytest -x -q {{testFiles}}';
+    testHarnessStyle = 'pytest';
+  } else if (language === 'cpp') {
+    installSteps.push({
+      id: 'cpp-cmake-configure',
+      description: 'Configure CMake build directory (.forge-build)',
+      command: 'cmake -S . -B .forge-build -DCMAKE_BUILD_TYPE=Release'
+    });
+    compileSteps.push({
+      id: 'cpp-cmake-build',
+      description: 'Compile C++ targets via CMake',
+      command: 'cmake --build .forge-build --parallel 4'
+    });
+    // Dynamically discover library implementation .cpp files (excluding test/main executables) and include dirs
+    const libCppFiles = files.filter(f =>
+      /\.(cpp|cc|cxx)$/i.test(f) &&
+      !/(^|\/)(test|tests|example|examples|fuzz|benchmark|jsontestrunner)/i.test(f) &&
+      !/main\.(cpp|cc|cxx)$/i.test(f)
+    );
+    const includeDirs = [...new Set([
+      ...(fs.existsSync(path.join(repoRoot, 'include')) ? ['include'] : []),
+      ...(fs.existsSync(path.join(repoRoot, 'src')) ? ['src'] : []),
+      ...libCppFiles.map(f => path.posix.dirname(f)),
+      '.'
+    ])];
+    const usesGtest = tests.some(t => /gtest/i.test(readTextSafe(path.join(repoRoot, t), 4096)));
+    testHarnessStyle = usesGtest ? 'gtest' : 'cpp-standalone-main-cassert';
+    const incFlags = includeDirs.map(d => `-I${d}`).join(' ');
+    baselineTestCmd = 'ctest --test-dir .forge-build --output-on-failure';
+    singleTestCmdTemplate = `mkdir -p .forge-build && c++ -std=c++17 ${incFlags} {{testFiles}} ${libCppFiles.join(' ')} -o .forge-build/forge_feature_test && ./.forge-build/forge_feature_test`;
+  } else {
+    // JavaScript / TypeScript: inspect package.json & workspace sub-packages dynamically
+    const hasPnpmLock = files.includes('pnpm-lock.yaml');
+    const hasPnpmWs = files.includes('pnpm-workspace.yaml');
+    if (hasPnpmLock && !hasPnpmWs && files.includes('package.json')) {
+      installSteps.push({
+        id: 'js-synthesize-pnpm-workspace',
+        description: 'Generate missing pnpm-workspace.yaml from package.json workspaces array',
+        command: 'node -e \'const p=require("./package.json");const w=Array.isArray(p.workspaces)?p.workspaces:(p.workspaces&&p.workspaces.packages)||["packages/*"];require("fs").writeFileSync("pnpm-workspace.yaml","packages:\\n"+w.map(x=>"  - "+JSON.stringify(x)).join("\\n")+"\\n");\''
+      });
+    }
+    if (manifest.packageManager === 'pnpm') {
+      const flags = '--no-frozen-lockfile --ignore-scripts --config.package-manager-strict=false --config.strict-store-pkg-content-check=false';
+      installSteps.push({
+        id: 'js-pnpm-install',
+        description: 'Install pnpm workspace dependencies',
+        command: `pnpm install ${flags} || npx -y pnpm@9 install ${flags}`
+      });
+    } else if (manifest.packageManager === 'yarn') {
+      installSteps.push({
+        id: 'js-yarn-install',
+        description: 'Install yarn dependencies',
+        command: 'yarn install || corepack yarn install'
+      });
+    } else {
+      installSteps.push({
+        id: 'js-npm-install',
+        description: 'Install npm dependencies',
+        command: 'npm ci --no-audit --no-fund || npm install --no-audit --no-fund'
+      });
+    }
+
+    // Dynamically inspect build scripts across root and workspace sub-packages
+    const pkgRaw = readTextSafe(path.join(repoRoot, 'package.json'));
+    let rootPkg = {};
+    try { rootPkg = pkgRaw ? JSON.parse(pkgRaw) : {}; } catch { rootPkg = {}; }
+
+    if (manifest.workspacePackages?.length) {
+      for (const ws of manifest.workspacePackages) {
+        const wsPkgPath = path.join(repoRoot, ws.dir, 'package.json');
+        const wsRaw = readTextSafe(wsPkgPath);
+        if (!wsRaw) continue;
+        try {
+          const wsPkg = JSON.parse(wsRaw);
+          const buildScript = String(wsPkg.scripts?.build || '').trim();
+          if (!buildScript) continue;
+          // If the workspace build script uses a wrapper like `nub exec --node <tool> <args>`, unwrap to local node_modules/.bin/<tool>
+          const unwrapped = buildScript.replace(/^nub\s+exec\s+--node\s+/, '');
+          const toolName = unwrapped.split(/\s+/)[0];
+          const relBin = path.posix.relative(ws.dir, `node_modules/.bin/${toolName}`);
+          const resolvedCmd = /^[A-Za-z0-9_.-]+$/.test(toolName)
+            ? `(cd ${ws.dir} && ${unwrapped.replace(toolName, relBin)} || true)`
+            : `(cd ${ws.dir} && ${unwrapped} || true)`;
+          compileSteps.push({
+            id: `js-build-${ws.name}`,
+            description: `Compile workspace package ${ws.name} (${ws.dir})`,
+            command: resolvedCmd
+          });
+        } catch { /* ignore */ }
+      }
+    } else if (rootPkg.scripts?.build) {
+      const unwrapped = String(rootPkg.scripts.build).replace(/^nub\s+exec\s+--node\s+/, '');
+      compileSteps.push({
+        id: 'js-root-build',
+        description: 'Compile root package build script',
+        command: manifest.packageManager === 'pnpm'
+          ? `pnpm --config.package-manager-strict=false run build || npx -y pnpm@9 --config.package-manager-strict=false run build`
+          : unwrapped
+      });
+    }
+
+    if (manifest.testRunner === 'vitest') {
+      baselineTestCmd = './node_modules/.bin/vitest run --no-typecheck';
+      singleTestCmdTemplate = './node_modules/.bin/vitest run --no-typecheck {{testFiles}}';
+      testHarnessStyle = 'vitest';
+    } else if (manifest.testRunner === 'jest') {
+      baselineTestCmd = './node_modules/.bin/jest --runInBand';
+      singleTestCmdTemplate = './node_modules/.bin/jest --runInBand {{testFiles}}';
+      testHarnessStyle = 'jest';
+    } else {
+      baselineTestCmd = 'npm test';
+      singleTestCmdTemplate = 'node --test {{testFiles}}';
+      testHarnessStyle = 'node:test';
+    }
+  }
+
+  const ext = language === 'python' ? 'py' : language === 'cpp' ? 'h' : (manifest.typescript ? 'ts' : 'js');
+  const testExt = language === 'python' ? 'py' : language === 'cpp' ? 'cpp' : (manifest.typescript ? 'ts' : 'js');
+  const targetModulePattern = language === 'cpp'
+    ? `${manifest.importRoot}/json/forge_<feature>.${ext}`
+    : `${manifest.sourceDir}/forge_<feature>.${ext}`;
+  const testFilePattern = language === 'python'
+    ? `${testDir}/test_forge_<feature>.${testExt}`
+    : language === 'cpp'
+      ? `${testDir}/test_forge_<feature>.${testExt}`
+      : `${testDir}/forge-<feature>.test.${testExt}`;
+
+  return {
+    installSteps,
+    compileSteps,
+    baselineTestCmd,
+    singleTestCmdTemplate,
+    testHarnessStyle,
+    targetLayout: {
+      sourceDir: manifest.sourceDir,
+      testDirectory: testDir,
+      sourceExtension: `.${ext}`,
+      testExtension: `.${testExt}`,
+      targetModulePattern,
+      testFilePattern
+    }
+  };
+}
+
 function summarizeDirectoryTree(files = []) {
   const counts = {};
   for (const f of files) {
@@ -267,12 +465,13 @@ function profileRepository(repo = {}) {
 
   const publicApi = extractPublicApi(repoRoot, language, manifest, files);
   const exemplar = pickTestExemplar(repoRoot, tests, language);
-  const testDir = tests[0] ? tests[0].split('/')[0] : (language === 'python' ? 'tests' : 'test');
+  const executionPlan = buildDynamicExecutionPlan(repoRoot, language, manifest, files, tests);
+  const testDir = executionPlan.targetLayout.testDirectory;
 
   const localImportPrefix = language === 'python'
     ? `from ${manifest.importRoot}.<module> import <symbol>`
     : language === 'cpp'
-      ? `#include <${manifest.packageName}/...>`
+      ? `#include <json/...>`
       : manifest.moduleSystem === 'esm'
         ? `import { <symbol> } from './...'`
         : `const { <symbol> } = require('./...')`;
@@ -281,12 +480,14 @@ function profileRepository(repo = {}) {
     manifest,
     publicApi,
     directoryTree: summarizeDirectoryTree(files),
+    executionPlan,
     testConventions: {
       testRunner: manifest.testRunner,
-      testCommand: manifest.testCommand,
+      testCommand: executionPlan.baselineTestCmd,
       testDirectory: testDir,
       testFileCount: tests.length,
-      testFilePattern: language === 'python' ? `${testDir}/test_forge_<feature>.py` : language === 'cpp' ? `${testDir}/test_forge_<feature>.cpp` : `${testDir}/forge-<feature>.test.${manifest.typescript ? 'ts' : 'js'}`,
+      testFilePattern: executionPlan.targetLayout.testFilePattern,
+      testHarnessStyle: executionPlan.testHarnessStyle,
       exemplar
     },
     dependencyGraph: {

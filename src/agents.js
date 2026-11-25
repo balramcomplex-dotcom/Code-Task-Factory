@@ -217,36 +217,43 @@ async function runAgent(agent, prompt, input, outputFactory, llmConfig, progress
   if (agent?.id === 'spec-writer' && input?.mode === 'task-specification' && prompt) {
     const dep = input.dependencyGraph || {};
     const tc = input.testConventions || {};
-    const langHint = input.repository?.language === 'python'
+    const lang = input.repository?.language;
+    const langHint = lang === 'python'
       ? ` For Python repositories, set targetModule to a NEW standalone module inside "${dep.sourceDir || 'src'}" (e.g. "${dep.sourceDir || 'src/click'}/forge_<short_name>.py") and testFile to "${tc.testDirectory || 'tests'}/test_forge_<short_name>.py". CRITICAL: Design the entire feature as NEW exported functions/classes/subclasses in targetModule — NEVER require adding parameters or modifying existing built-in repository functions because existing files remain untouched for regression safety.`
-      : ` Set targetModule to a NEW standalone source file inside "${dep.sourceDir || 'src'}" and testFile matching "${tc.testFilePattern || 'test/forge-feature.test.js'}". Design the feature as NEW exported symbols in targetModule without modifying existing repository files.`;
+      : lang === 'cpp'
+        ? ` For C++ repositories, set targetModule to a NEW standalone header-only module inside "${dep.importRoot || 'include'}/json/forge_<short_name>.h" and testFile to "${tc.testDirectory || 'src/test_lib_json'}/test_forge_<short_name>.cpp". Design the feature as NEW inline C++17 classes/functions in namespace Json inside targetModule without modifying existing files.`
+        : ` Set targetModule to a NEW standalone source file inside "${dep.sourceDir || 'src'}" (matching "${tc.testFilePattern ? tc.testFilePattern.replace(/\.test\./, '.') : 'src/forge-feature.js'}") and testFile matching "${tc.testFilePattern || 'test/forge-feature.test.js'}". Design the feature as NEW exported symbols in targetModule without modifying existing repository files.`;
     prompt = { ...prompt, system_prompt: `${prompt.system_prompt} Return JSON with keys: taskId, title, targetModule (new source file path to create), testFile (new test file path to create), exportedSymbols (array of exact function/class names and signatures to implement and test), requirements (non-empty array of concrete strings), acceptanceCriteria (non-empty array of testable strings), implementationNotes (string).${langHint}` };
   }
   if (agent?.id === 'solution-coder' && input?.mode === 'implementation' && prompt) {
     const isJs = input.repositoryLanguage === 'javascript';
     const isPy = input.repositoryLanguage === 'python';
+    const isCpp = input.repositoryLanguage === 'cpp';
     const dep = input.dependencyGraph || {};
     const modRule = isJs && input.moduleSystem === 'commonjs' ? ' CRITICAL: Repository uses CommonJS (require/module.exports). NEVER use ESM import/export syntax.' : '';
     const depsRule = Array.isArray(dep.allowedRuntimeDeps) && dep.allowedRuntimeDeps.length
       ? ` Allowed third-party runtime dependencies: [${dep.allowedRuntimeDeps.join(', ')}]. NEVER import any unlisted external package.`
       : (isJs && Array.isArray(input.installedDependencies) ? ` Only import Node built-ins, files from fileList, or these installed packages: [${input.installedDependencies.join(', ')}].` : '');
     const pyRule = isPy ? ` CRITICAL FOR PYTHON: Implement the feature in the EXACT path given by specification.targetModule using ONLY Python stdlib and the repository package ("${dep.importRoot || 'click'}"). Include EVERY stdlib import you reference (e.g. textwrap, re, json, os, pathlib). Export every exact name and signature listed in specification.exportedSymbols as plain callable Python functions/classes returning values directly (do NOT wrap return-value functions in @click.command unless the spec explicitly defines a CLI command). Give optional context/parameter arguments default values (e.g. param=None, ctx=None) so methods work whether called with 1 argument or full Click arguments. Do NOT modify existing large files.` : '';
+    const cppRule = isCpp ? ' CRITICAL FOR C++: Implement the feature as a self-contained C++17 header file at specification.targetModule using standard C++17 headers and #include <json/json.h>. Define every class/function in specification.exportedSymbols inline (with header guards / #pragma once) so it compiles cleanly without modifying CMakeLists.txt.' : '';
     const additiveRule = ' CRITICAL SAFETY RULE: NEVER overwrite or truncate existing large repository files. Create the NEW self-contained feature module specified in specification.targetModule.';
     const repairRule = input.repairFeedback ? ` Previous validation failed with: ${input.repairFeedback}. Fix this exact issue.` : '';
-    prompt = { ...prompt, system_prompt: `${prompt.system_prompt} Return JSON with a files array. Every item must be {path,content}; content must be complete, syntactically valid source code.${additiveRule}${pyRule}${modRule}${depsRule}${repairRule}` };
+    prompt = { ...prompt, system_prompt: `${prompt.system_prompt} Return JSON with a files array. Every item must be {path,content}; content must be complete, syntactically valid source code.${additiveRule}${pyRule}${cppRule}${modRule}${depsRule}${repairRule}` };
   }
   if (agent?.id === 'test-designer' && input?.mode === 'test-design' && prompt) {
     const isJs = input.repositoryLanguage === 'javascript';
     const isPy = input.repositoryLanguage === 'python';
+    const isCpp = input.repositoryLanguage === 'cpp';
     const dep = input.dependencyGraph || {};
     const tc = input.testConventions || {};
     const depAnalysisRule = ` MANDATORY DEPENDENCY ANALYSIS BEFORE WRITING TESTS: First verify (a) the exact import statement for specification.targetModule using "${dep.localImportPrefix || 'local import'}", (b) the exact test runner "${tc.testRunner || input.testRunner || 'pytest'}" matching testConventions.exemplar, and (c) that EVERY third-party import is in allowedTestDeps: [${(dep.allowedTestDeps || input.installedDependencies || []).join(', ')}] (or language stdlib). NEVER invent uninstalled packages, fixtures, or helpers. Include a "dependencyAnalysis": {"targetImport": "...", "testRunner": "...", "thirdPartyDepsUsed": []} field alongside "files".`;
     const modRule = isJs && input.moduleSystem === 'commonjs' ? ' CRITICAL: Repository uses CommonJS (require/module.exports). NEVER use ESM import/export syntax.' : '';
     const runnerRule = (tc.testRunner || input.testRunner) ? ` Use ${tc.testRunner || input.testRunner} syntax matching the repository test suite.` : '';
     const pyRule = isPy ? ` CRITICAL FOR PYTHON: Write pytest tests in the EXACT path given by specification.testFile. Import and test ONLY the exact NEW symbols listed in specification.exportedSymbols from specification.targetModule (e.g. if targetModule is "${dep.sourceDir || 'src/click'}/forge_x.py", import from "${dep.importRoot || 'click'}.forge_x"). NEVER assert new parameters or changed behavior on unmodified existing library functions (e.g. click.progressbar) because existing files are untouched. Call the exported functions/classes directly matching their exact signatures.` : '';
+    const cppRule = isCpp ? ' CRITICAL FOR C++: Do NOT use GoogleTest (<gtest/gtest.h>) or Catch2 unless listed in allowedTestDeps. Write a standalone C++17 test file at specification.testFile that includes <cassert>, <iostream>, <json/json.h>, and specification.targetModule, defines an int main() function with assert(...) checks covering referenceImplementation, and returns 0 on success.' : '';
     const newTestRule = ' Create a NEW dedicated, concise test file (under 120 lines, do NOT overwrite existing test files) that tests the new feature requirements independently. CRITICAL: Inspect referenceImplementation in the input and ensure every test call, argument list, return value assertion, and expected exception matches referenceImplementation 100% so the tests pass against referenceImplementation and fail when referenceImplementation is stashed or mutated.';
     const repairRule = input.repairFeedback ? ` Previous validation failed with: ${input.repairFeedback}. Fix this exact issue.` : '';
-    prompt = { ...prompt, system_prompt: `${prompt.system_prompt} Return JSON with "dependencyAnalysis" and "files" array. Every item in files must be {path,content}; content must be complete, syntactically valid test code.${depAnalysisRule}${newTestRule}${pyRule}${modRule}${runnerRule}${repairRule}` };
+    prompt = { ...prompt, system_prompt: `${prompt.system_prompt} Return JSON with "dependencyAnalysis" and "files" array. Every item in files must be {path,content}; content must be complete, syntactically valid test code.${depAnalysisRule}${newTestRule}${pyRule}${cppRule}${modRule}${runnerRule}${repairRule}` };
   }
   if (signal?.aborted) throw new Error('Execution cancelled by operator');
   const selectedProvider = provider(llmConfig); const started = Date.now();
