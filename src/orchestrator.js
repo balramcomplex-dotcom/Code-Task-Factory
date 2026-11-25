@@ -1135,6 +1135,10 @@ async function runSpecifyStage(runId, configuredLlm = {}) {
         requirements: reqs,
         checks: criteria,
         specification: { ...spec, requirements: reqs, acceptanceCriteria: criteria },
+        pipeline: {
+          ...(task.pipeline || {}),
+          specification: { status: reqs.length && criteria.length ? 'COMPLETED' : 'FAILED' }
+        },
         status: reqs.length && criteria.length ? 'SPECIFIED' : 'PROPOSED'
       };
     });
@@ -1280,6 +1284,7 @@ async function runBuildStage(runId, configuredLlm = {}) {
       const skipped = report.skipped || [];
       updateRun(runId, run => {
         const current = run.tasks.find(item => item.id === task.id) || task;
+        const phaseKey = phase.toLowerCase();
         const next = {
           ...current,
           implementationFiles: phase === 'CODING'
@@ -1296,6 +1301,15 @@ async function runBuildStage(runId, configuredLlm = {}) {
               skippedFiles: skipped,
               errors,
               output
+            }
+          },
+          pipeline: {
+            ...(current.pipeline || {}),
+            [phaseKey]: {
+              status: errors.length ? 'FAILED' : 'COMPLETED',
+              fileCount: accepted.length,
+              files: accepted,
+              errors
             }
           },
           status: phase === 'CODING' ? 'CODING' : 'TESTING'
@@ -1316,7 +1330,34 @@ async function runBuildStage(runId, configuredLlm = {}) {
       });
     };
 
-    const result = await runBuildPipeline(initial.repository, buildTargets, specifications, llmConfig, recordProgress, controller.signal, onTaskOutput, repairFeedback);
+    const onTaskCompile = async ({ task, files = [] }) => {
+      if (!files.length) return;
+      updateRun(runId, run => {
+        run.tasks = (run.tasks || []).map(item => item.id === task.id
+          ? { ...item, pipeline: { ...(item.pipeline || {}), compile: { status: 'RUNNING', files } } }
+          : item
+        );
+        pushEvent(run, { stage: 'COMPILE_BUILD', status: 'RUNNING', taskId: task.id, message: `${task.displayId || task.id} · compile check started after code materialization` });
+      });
+      const result = await compileOrBuildRepository(initial.repository, msg => {
+        updateRun(runId, run => pushEvent(run, { stage: 'COMPILE_BUILD', status: 'RUNNING', taskId: task.id, message: `${task.displayId || task.id} · ${msg}` }));
+      });
+      updateRun(runId, run => {
+        run.tasks = (run.tasks || []).map(item => item.id === task.id
+          ? { ...item, pipeline: { ...(item.pipeline || {}), compile: { status: result.status === 'WARN' ? 'WARN' : 'COMPLETED', files, command: result.command, error: result.error || null } } }
+          : item
+        );
+        pushEvent(run, {
+          stage: 'COMPILE_BUILD',
+          status: result.status === 'WARN' ? 'FAILED' : 'COMPLETED',
+          taskId: task.id,
+          message: `${task.displayId || task.id} · compile check ${result.status === 'WARN' ? 'warning' : 'passed'}`,
+          details: { command: result.command, error: result.error || null }
+        });
+      });
+    };
+
+    const result = await runBuildPipeline(initial.repository, buildTargets, specifications, llmConfig, recordProgress, controller.signal, onTaskOutput, repairFeedback, onTaskCompile);
     if (isCancelled(runId)) return getRun(runId);
 
     await persistAgentRuns(runId, result.agents);
@@ -1492,7 +1533,11 @@ async function runValidateStage(runId) {
     run.stage = 'VALIDATING';
     run.currentStation = 'VALIDATE';
     run.activeBlocker = null;
-    run.tasks = (run.tasks || []).map(t => ({ ...t, validation: { status: 'RUNNING', checks: [] } }));
+    run.tasks = (run.tasks || []).map(t => ({
+      ...t,
+      validation: { status: 'RUNNING', checks: [] },
+      pipeline: { ...(t.pipeline || {}), validation: { status: 'RUNNING' } }
+    }));
     pushEvent(run, {
       stage: 'VALIDATING',
       status: 'RUNNING',
@@ -1533,7 +1578,11 @@ async function runValidateStage(runId) {
       updateRun(runId, run => {
         const gatesMap = Object.fromEntries(validation.checks.map(c => [c.checkName, c.status]));
         run.tasks = (run.tasks || []).map(t => t.id === task.id
-          ? { ...t, validation: { ...gatesMap, status: validation.status, checks: validation.checks, validationRunId: validation.validationRunId } }
+          ? {
+              ...t,
+              validation: { ...gatesMap, status: validation.status, checks: validation.checks, validationRunId: validation.validationRunId },
+              pipeline: { ...(t.pipeline || {}), validation: { status: validation.status, passedGates: validation.checks.filter(c => c.status === 'PASS').length, totalGates: validation.checks.length } }
+            }
           : t
         );
         pushEvent(run, {
@@ -1612,6 +1661,10 @@ async function runValidateStage(runId) {
           status: complete.status,
           checks: complete.checks,
           validationRunId: complete.validationRunId
+        },
+        pipeline: {
+          ...(getRun(runId)?.tasks?.find(item => item.id === task.id)?.pipeline || task.pipeline || {}),
+          validation: { status: complete.status, passedGates: complete.checks.filter(c => c.status === 'PASS').length, totalGates: complete.checks.length }
         }
       });
     }
@@ -1718,6 +1771,10 @@ async function runPackageStage(runId) {
     return updateRun(runId, run => {
       run.package = pkg;
       run.artifacts = acceptedTasks.flatMap(t => t.artifacts || []);
+      run.tasks = (run.tasks || []).map(task => acceptedTasks.some(item => item.id === task.id)
+        ? { ...task, pipeline: { ...(task.pipeline || {}), packaging: { status: 'COMPLETED', packagePath: pkg.path } } }
+        : task
+      );
       run.status = 'PACKAGED';
       run.stage = 'PACKAGING';
       run.currentStation = 'PACKAGE';

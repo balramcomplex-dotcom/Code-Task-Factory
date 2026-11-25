@@ -586,7 +586,7 @@ function detectRepoConventions(repo) {
   return result;
 }
 
-async function runBuildPipeline(repo, tasks, specifications, llmConfig = {}, progress = () => {}, signal, onTaskOutput = async () => {}, repairFeedback = '') {
+async function runBuildPipeline(repo, tasks, specifications, llmConfig = {}, progress = () => {}, signal, onTaskOutput = async () => {}, repairFeedback = '', onTaskCompile = async () => {}) {
   const agents = await loadAgentDefinitions();
   const prompts = await loadActivePrompts();
   const get = id => agents.find(agent => agent.id === id);
@@ -602,6 +602,9 @@ async function runBuildPipeline(repo, tasks, specifications, llmConfig = {}, pro
   const codingRuns = [];
   const codingFiles = [];
   const codingPatches = [];
+  const testingRuns = [];
+  const testingFiles = [];
+  const testingSuites = [];
 
   for (let i = 0; i < tasks.length; i++) {
     const task = tasks[i];
@@ -654,14 +657,14 @@ async function runBuildPipeline(repo, tasks, specifications, llmConfig = {}, pro
       files: checked.files,
       errors: checked.errors || []
     });
-  }
 
-  const testingRuns = [];
-  const testingFiles = [];
-  const testingSuites = [];
+    // Keep the task boundary real: compile the materialized implementation
+    // before asking the model to design tests for the next artifact layer.
+    // The orchestrator records the result against this task/run, so a slow or
+    // failed compile cannot be mistaken for a later batch operation.
+    await onTaskCompile({ task, phase: 'CODING', files: checked.files, output: run.output });
 
-  for (let i = 0; i < tasks.length; i++) {
-    const task = tasks[i];
+    {
     const spec = specifications.find(s => s.output?.taskId === task.id)?.output || {
       taskId: task.id,
       title: task.title,
@@ -715,6 +718,7 @@ async function runBuildPipeline(repo, tasks, specifications, llmConfig = {}, pro
       files: checked.files,
       errors: checked.errors || []
     });
+    }
   }
 
   const coding = {

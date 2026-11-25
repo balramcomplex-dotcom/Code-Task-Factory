@@ -740,6 +740,24 @@ function taskLiveActivity(run, task, stationId) {
   return null;
 }
 
+function renderTaskPipelineStatus(task) {
+  const pipeline = task?.pipeline || {};
+  const stages = [
+    ['SPEC', pipeline.specification],
+    ['CODE', pipeline.coding],
+    ['TEST', pipeline.testing],
+    ['CHECK', pipeline.compile],
+    ['VALIDATE', pipeline.validation],
+    ['PACKAGE', pipeline.packaging]
+  ];
+  const icon = status => status === 'COMPLETED' || status === 'PASS' ? '✓' : status === 'RUNNING' ? '◌' : status === 'FAILED' || status === 'WARN' ? '!' : '○';
+  return `<div class="task-pipeline-status" aria-label="Task pipeline status">${stages.map(([label, state]) => {
+    const status = state?.status || 'PENDING';
+    const cls = status === 'COMPLETED' || status === 'PASS' ? 'is-done' : status === 'RUNNING' ? 'is-running' : status === 'FAILED' || status === 'WARN' ? 'is-failed' : '';
+    return `<span class="task-pipeline-step ${cls}" title="${escapeHtml(label)}: ${escapeHtml(status)}">${icon(status)} ${label}</span>`;
+  }).join('')}</div>`;
+}
+
 function extractFileContentFromArtifact(artifact, filePath) {
   if (!artifact?.content || !filePath) return null;
   try {
@@ -851,6 +869,7 @@ function renderBuild(run) {
             </div>
             <strong>${escapeHtml(t.title)}</strong>
             ${statusRow}
+            ${renderTaskPipelineStatus(t)}
           </button>`;
         }).join('')}
       </div>
