@@ -230,6 +230,31 @@ function pickTestExemplar(repoRoot, testFiles = [], language = 'javascript') {
   return best;
 }
 
+function extractAvailableTestFixtures(repoRoot, files = [], language = 'javascript') {
+  if (language === 'python') {
+    const fixtures = new Set(['monkeypatch', 'capsys', 'capfd', 'caplog', 'tmp_path', 'recwarn']);
+    const conftestFiles = files.filter(f => /(^|\/)conftest\.py$/i.test(f)).slice(0, 6);
+    for (const rel of conftestFiles) {
+      const content = readTextSafe(path.join(repoRoot, rel), 24 * 1024);
+      if (!content) continue;
+      const lines = content.split(/\r?\n/);
+      for (let i = 0; i < lines.length; i++) {
+        if (/^\s*@pytest\.fixture\b/.test(lines[i])) {
+          for (let j = i + 1; j < Math.min(lines.length, i + 5); j++) {
+            const fn = lines[j].match(/^\s*def\s+([A-Za-z_]\w*)\s*\(/);
+            if (fn) {
+              fixtures.add(fn[1]);
+              break;
+            }
+          }
+        }
+      }
+    }
+    return [...fixtures];
+  }
+  return [];
+}
+
 function discoverTestDirectory(files = [], tests = [], language = 'javascript', sourceDir = 'src') {
   if (!tests.length) {
     return language === 'python' ? 'tests' : language === 'cpp' ? 'src' : sourceDir;
@@ -488,6 +513,7 @@ function profileRepository(repo = {}) {
       testFileCount: tests.length,
       testFilePattern: executionPlan.targetLayout.testFilePattern,
       testHarnessStyle: executionPlan.testHarnessStyle,
+      availableFixtures: extractAvailableTestFixtures(repoRoot, files, language),
       exemplar
     },
     dependencyGraph: {
