@@ -878,7 +878,7 @@ function renderBuild(run) {
         <section class="isolation-pane">
           <div class="isolation-head">
             <div>
-              <span class="card-kicker" style="margin:0;">SOLUTION CODER</span>
+              <span class="card-kicker" style="margin:0;">SOLUTION CODER <span class="task-pane-id">${escapeHtml(selected?.displayId || selected?.id || 'TASK')}</span></span>
               <strong>Reference Patch / Implementation</strong>
             </div>
           </div>
@@ -893,7 +893,7 @@ function renderBuild(run) {
         <section class="isolation-pane">
           <div class="isolation-head">
             <div>
-              <span class="card-kicker" style="margin:0;">TEST DESIGNER</span>
+              <span class="card-kicker" style="margin:0;">TEST DESIGNER <span class="task-pane-id">${escapeHtml(selected?.displayId || selected?.id || 'TASK')}</span></span>
               <strong>Independent Test Suite</strong>
             </div>
           </div>
