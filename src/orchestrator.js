@@ -858,7 +858,7 @@ async function runDiscoveryStage(runId, configuredLlm = {}) {
     }
 
     if (isCancelled(runId)) return getRun(runId);
-    if (input.track === 'track1') assertDistinctTrack1Proposals(proposals, 5);
+    if (initial.track === 'track1') assertDistinctTrack1Proposals(proposals, 5);
 
     const agents = [result.analyst, result.planner].filter(Boolean);
     await persistAgentRuns(runId, agents);
