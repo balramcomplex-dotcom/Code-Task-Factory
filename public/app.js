@@ -1488,17 +1488,17 @@ function renderAlertModal() {
               <button type="button" class="btn btn-subtle btn-sm" id="rediagnoseBtn" ${isDiagnosing ? 'disabled' : ''}>${isDiagnosing ? '<span class="spinner-inline"></span> Analyzing…' : 'Re-analyze'}</button>
             </div>
             ${advisorHtml}
+            ${repairTasks.length ? `
+              <div class="task-repair-actions">
+                <span class="card-kicker">TASK-SCOPED REPAIR</span>
+                <span class="task-repair-help">Repair only the failed task and preserve accepted tasks.</span>
+                <div class="task-repair-buttons">
+                  ${repairTasks.map(task => `<button type="button" class="btn btn-coral btn-sm" data-recover="TRIGGER_TASK_REPAIR" data-task-id="${escapeHtml(task.id)}">Repair ${escapeHtml(task.displayId || task.id)}</button>`).join('')}
+                </div>
+              </div>
+            ` : ''}
           </aside>
         </div>
-        ${repairTasks.length ? `
-          <div class="task-repair-actions">
-            <span class="card-kicker">TASK-SCOPED REPAIR</span>
-            <span class="task-repair-help">Repair only the failed task and preserve accepted tasks.</span>
-            <div class="task-repair-buttons">
-              ${repairTasks.map(task => `<button type="button" class="btn btn-coral btn-sm" data-recover="TRIGGER_TASK_REPAIR" data-task-id="${escapeHtml(task.id)}">Repair ${escapeHtml(task.displayId || task.id)}</button>`).join('')}
-            </div>
-          </div>
-        ` : ''}
         <div class="alert-actions">
           ${blockerActions.filter(act => act !== 'DISMISS_ALERT').map(act => {
             const meta = actionLabels[act] || { label: act, cls: 'btn-subtle' };
