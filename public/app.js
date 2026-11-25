@@ -1263,6 +1263,7 @@ function renderStageFooter() {
   };
   const viewing = activeStationId();
   const isInspectingPast = viewing !== m.currentStation;
+  const isBlockedRun = Boolean(m.isBlocked || ['BLOCKED', 'FAILED'].includes(run.status));
   const gatesHtml = (m.gates || [])
     .map(g => `<span class="gate-pill ${g.passed ? 'ok' : ''}">${g.passed ? '✓' : '○'} ${escapeHtml(g.label)} · ${escapeHtml(g.detail)}</span>`)
     .join('');
@@ -1270,7 +1271,9 @@ function renderStageFooter() {
   footer.innerHTML = `
     <div class="footer-gates">${gatesHtml}</div>
     <div class="footer-actions">
-      ${!m.isRunning && m.currentStation !== 'INTAKE' && m.currentStation !== 'DISCOVERY'
+      ${isBlockedRun && !m.isRunning
+        ? `<button id="restartBlockedFooterBtn" type="button" class="btn btn-coral">↻ Restart blocked run from ${escapeHtml(m.currentStation)}</button>`
+        : !m.isRunning && m.currentStation !== 'INTAKE' && m.currentStation !== 'DISCOVERY'
         ? `<button id="restartStageBtn" type="button" class="btn btn-subtle">Restart ${escapeHtml(m.currentStation)}</button>`
         : ''}
       ${isInspectingPast
@@ -1287,6 +1290,7 @@ function renderStageFooter() {
   $('#footerReturnBtn')?.addEventListener('click', () => { state.viewingStation = m.currentStation; renderAll(); });
   $('#footerNewRunBtn')?.addEventListener('click', startNewRunForm);
   $('#restartStageBtn')?.addEventListener('click', () => handleRecover('RESTART_FROM_STAGE', { station: m.currentStation }));
+  $('#restartBlockedFooterBtn')?.addEventListener('click', () => handleRecover('RESTART_FROM_STAGE', { station: m.currentStation }));
 }
 
 function formatTime(iso) {
@@ -1373,7 +1377,6 @@ function renderAlertModal() {
     DISMISS_ALERT: { label: 'Dismiss & Inspect Station', cls: 'btn-subtle' }
   };
   const blockerActions = [...new Set(blocker.allowedActions || [])];
-  const hasRestartAction = blockerActions.some(action => ['TRIGGER_REPAIR', 'RETRY_STAGE', 'RESTART_FROM_SPECIFY', 'RESTART_FROM_BUILD', 'RESTART_FROM_STAGE'].includes(action));
 
   const sevClass = `severity-${String(blocker.severity || 'BLOCKED').toLowerCase()}`;
   const advisorHtml = !isDiagnosing && diag
@@ -1443,7 +1446,7 @@ function renderAlertModal() {
             const meta = actionLabels[act] || { label: act, cls: 'btn-subtle' };
             return `<button type="button" class="btn ${meta.cls}" data-recover="${escapeHtml(act)}">${escapeHtml(meta.label)}</button>`;
           }).join('')}
-          ${!hasRestartAction ? '<button type="button" class="btn btn-coral" id="restartBlockedRunBtn">Restart this run</button>' : ''}
+          <button type="button" class="btn btn-coral" id="restartBlockedRunBtn">↻ Restart this run</button>
           <button type="button" class="btn btn-subtle" data-recover="DISMISS_ALERT" style="margin-left:auto;">Cancel</button>
         </div>
       </section>
