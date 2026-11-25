@@ -4,6 +4,9 @@ ENV npm_config_package_manager_strict=false COREPACK_ENABLE_STRICT=0
 WORKDIR /workspace
 COPY . /workspace
 RUN if [ -f pnpm-lock.yaml ] || [ -f pnpm-workspace.yaml ]; then \
+      if [ ! -f pnpm-workspace.yaml ] && [ -f package.json ]; then \
+        node -e 'const p=require("./package.json");const w=Array.isArray(p.workspaces)?p.workspaces:(p.workspaces&&p.workspaces.packages)||["packages/*"];require("fs").writeFileSync("pnpm-workspace.yaml","packages:\n"+w.map(x=>"  - "+JSON.stringify(x)).join("\n")+"\n");'; \
+      fi && \
       pnpm install --no-frozen-lockfile --config.package-manager-strict=false && (pnpm --config.package-manager-strict=false run build || true); \
     elif [ -f yarn.lock ]; then \
       yarn install; \

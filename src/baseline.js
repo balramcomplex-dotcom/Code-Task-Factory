@@ -19,6 +19,15 @@ async function bootstrapNodeDependencies(repoPath, onLog = () => {}) {
   onLog(`Installing repository dependencies via ${mgr}...`);
   console.log(`[DEPS_INSTALL] Bootstrapping ${mgr} dependencies in ${repoPath}`);
   if (isPnpm) {
+    const wsYaml = path.join(repoPath, 'pnpm-workspace.yaml');
+    if (!fs.existsSync(wsYaml) && fs.existsSync(path.join(repoPath, 'package.json'))) {
+      try {
+        const pkg = JSON.parse(fs.readFileSync(path.join(repoPath, 'package.json'), 'utf8'));
+        const ws = Array.isArray(pkg.workspaces) ? pkg.workspaces : (pkg.workspaces?.packages || ['packages/*']);
+        fs.writeFileSync(wsYaml, `packages:\n${ws.map(w => `  - ${JSON.stringify(w)}`).join('\n')}\n`, 'utf8');
+        onLog(`Generated pnpm-workspace.yaml from package.json workspaces (${ws.join(', ')})`);
+      } catch { /* ignore */ }
+    }
     const env = { ...process.env, npm_config_package_manager_strict: 'false', COREPACK_ENABLE_STRICT: '0' };
     await exec('sh', ['-c', '(pnpm install --no-frozen-lockfile --config.package-manager-strict=false || npx -y pnpm@9 install --no-frozen-lockfile --config.package-manager-strict=false) && (pnpm --config.package-manager-strict=false run build || npx -y pnpm@9 --config.package-manager-strict=false run build || true)'], { cwd: repoPath, env, timeout: 300000, maxBuffer: 8 * 1024 * 1024 });
   } else if (isYarn) {
