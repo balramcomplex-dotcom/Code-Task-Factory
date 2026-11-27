@@ -1,0 +1,14 @@
+{
+  "schemaVersion": "harbor.task/v1",
+  "repository": "local-commerce-fixture",
+  "tasks": [
+    {
+      "id": "task-001",
+      "title": "Add a safe discount calculator",
+      "difficulty": "starter",
+      "prompt": "Implement calculateDiscountedPrice(priceInCents, percent) with integer-safe output, 0-100 percent bounds, and no negative prices.",
+      "referenceSolution": "tasks/task-001/reference-solution.js",
+      "validation": "tasks/task-001/validate.js"
+    }
+  ]
+}
