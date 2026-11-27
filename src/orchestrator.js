@@ -1,6 +1,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { execFile } = require('node:child_process');
+const { promisify } = require('node:util');
 const {
   runDiscoveryPipeline,
   runSpecificationPipeline,
@@ -27,7 +29,9 @@ const { runHarborOracle } = require('./oracle');
 const { verifyAndHealGeneratedSource } = require('./syntax-gate');
 const { runTaskValidation, runDynamicTaskValidation, appendOracleResult } = require('./validation');
 const { query } = require('./db');
+const { cleanupDockerForRun } = require('./docker-cleanup');
 const { assertDistinctTrack1Proposals } = require('./track1');
+const execFileAsync = promisify(execFile);
 
 const ROOT = path.join(__dirname, '..');
 const DATA = path.join(ROOT, 'data');
@@ -65,6 +69,17 @@ function resolveRunLlm(runId, override = {}, fallback = {}) {
     apiKey: override?.apiKey || cachedKey || fallback?.apiKey || ''
   };
   return normalizeConfig(merged);
+}
+
+function publicLlmConfig(llm = {}) {
+  return {
+    provider: resolveProvider(llm),
+    model: llm.model,
+    endpoint: llm.endpoint,
+    numCtx: llm.numCtx,
+    numPredict: llm.numPredict,
+    configured: resolveProvider(llm) !== 'local-contract'
+  };
 }
 
 function readRawRuns() {
@@ -656,6 +671,9 @@ async function startRun(input = {}) {
   const { policy, validationProfile } = await loadPolicyBundle();
   const runId = `run-${Date.now().toString(36)}`;
   const executionMode = input.executionMode === 'step_by_step' ? 'step_by_step' : 'auto_pilot';
+  const difficultyMode = ['easy', 'medium', 'hard'].includes(String(input.difficultyMode || '').toLowerCase())
+    ? String(input.difficultyMode).toLowerCase()
+    : 'mixed';
   const llmConfig = resolveRunLlm(runId, input.llm || {});
   const resolvedProvider = resolveProvider(llmConfig);
 
@@ -677,7 +695,8 @@ async function startRun(input = {}) {
     targetAccepted: input.track === 'track1' ? 5 : (input.targetAccepted || policy.config_json.targetAccepted),
     candidateBudget: policy.config_json.candidateBudget,
     maxRepairAttempts: policy.config_json.maxRepairAttempts,
-    difficultyDistribution: policy.config_json.difficulty,
+    difficultyMode,
+    difficultyDistribution: difficultyMode === 'mixed' ? policy.config_json.difficulty : { [difficultyMode]: input.targetAccepted || policy.config_json.targetAccepted },
     llm: {
       provider: resolvedProvider,
       model: llmConfig.model,
@@ -787,7 +806,8 @@ async function startRun(input = {}) {
     targetAccepted: input.track === 'track1' ? 5 : (input.targetAccepted || policy.config_json.targetAccepted),
     candidateBudget: policy.config_json.candidateBudget,
     maxRepairAttempts: policy.config_json.maxRepairAttempts,
-    difficultyDistribution: policy.config_json.difficulty,
+    difficultyMode,
+    difficultyDistribution: difficultyMode === 'mixed' ? policy.config_json.difficulty : { [difficultyMode]: input.targetAccepted || policy.config_json.targetAccepted },
     llm: {
       provider: resolvedProvider,
       model: llmConfig.model,
@@ -870,7 +890,7 @@ async function runDiscoveryStage(runId, configuredLlm = {}) {
 
     if (resolvedProvider === 'local-contract' && isFixtureRepo(initial.repository)) {
       const templates = await loadTaskTemplates();
-      result = await runDiscoveryPipeline(initial.repository, policy, { ...llmConfig, provider: 'local-contract' }, recordProgress, controller.signal);
+      result = await runDiscoveryPipeline({ ...initial.repository, difficultyMode: initial.difficultyMode }, policy, { ...llmConfig, provider: 'local-contract' }, recordProgress, controller.signal);
       proposals = templates.map(tpl => ({
         id: tpl.id,
         taskId: tpl.id,
@@ -890,7 +910,7 @@ async function runDiscoveryStage(runId, configuredLlm = {}) {
         state: 'PROPOSED'
       }));
     } else {
-      result = await runDiscoveryPipeline(initial.repository, policy, llmConfig, recordProgress, controller.signal);
+      result = await runDiscoveryPipeline({ ...initial.repository, difficultyMode: initial.difficultyMode }, policy, llmConfig, recordProgress, controller.signal);
       proposals = (result.proposals || []).map(p => ({ ...p, state: p.state || 'PROPOSED' }));
     }
 
@@ -899,6 +919,9 @@ async function runDiscoveryStage(runId, configuredLlm = {}) {
       assertDistinctTrack1Proposals(proposals, 5);
       // Five is the maximum discovery set, not a minimum gate.
       proposals = proposals.slice(0, 5);
+    }
+    if (['easy', 'medium', 'hard'].includes(initial.difficultyMode)) {
+      proposals = proposals.map(proposal => ({ ...proposal, difficulty: initial.difficultyMode }));
     }
 
     const agents = [result.analyst, result.planner].filter(Boolean);
@@ -1354,6 +1377,30 @@ async function runBuildStage(runId, configuredLlm = {}) {
           }
         });
       });
+      if (phase === 'TESTING' && accepted.length) {
+        const testFile = accepted.find(file => /(^|\/)(tests?\/|test_[^/]+\.py$)|\.(test|spec)\.(js|cjs|mjs|ts|tsx|py)$/i.test(file));
+        if (testFile && /\.py$/i.test(testFile)) {
+          const python = fs.existsSync(path.join(repoRoot, '.forge-venv', 'bin', 'python'))
+            ? path.join(repoRoot, '.forge-venv', 'bin', 'python') : 'python3';
+          // Collection alone does not instantiate pytest fixtures. Execute the
+          // targeted generated file so constructor/setup failures (such as a
+          // Context subclass missing its required command) reach the model
+          // before the six-gate validation matrix.
+          const command = `${python} -m pytest -x -q ${testFile}`;
+          try {
+            await execFileAsync(python, ['-m', 'pytest', '-x', '-q', testFile], { cwd: repoRoot, timeout: 60000, maxBuffer: 4 * 1024 * 1024 });
+            updateRun(runId, run => pushEvent(run, { stage: 'TEST_PREFLIGHT', status: 'COMPLETED', taskId: task.id, message: `${task.displayId || task.id} · targeted test preflight passed`, details: { command } }));
+            return { preflight: { ok: true, command } };
+          } catch (error) {
+            const diagnostic = String(error.stderr || error.stdout || error.message || 'test collection failed');
+            const collectionOrSetup = /ERROR collecting|error during collection|at setup of|ImportError|ModuleNotFoundError|SyntaxError|fixture.*(error|failed)|Interrupted:.*collection/i.test(diagnostic);
+            const kind = collectionOrSetup ? 'TEST_COLLECTION_OR_SETUP' : 'TEST_EXECUTION_OR_ASSERTION';
+            updateRun(runId, run => pushEvent(run, { stage: 'TEST_PREFLIGHT', status: 'FAILED', taskId: task.id, message: `${task.displayId || task.id} · ${kind === 'TEST_COLLECTION_OR_SETUP' ? 'test collection/setup failed' : 'test execution/assertion failed'} before validation`, details: { command, error: diagnostic, kind } }));
+            return { preflight: { ok: false, command, error: diagnostic, kind } };
+          }
+        }
+      }
+      return { preflight: { ok: true } };
     };
 
     const onTaskCompile = async ({ task, files = [] }) => {
@@ -1482,6 +1529,9 @@ async function runBuildStage(runId, configuredLlm = {}) {
 
     const updated = updateRun(runId, run => {
       run.tasks = updatedTasks;
+      // Preserve a task-scoped repair target for Station 05. Validation must
+      // not re-run stale failures from unrelated tasks after a single-task repair.
+      run.validationTaskIds = initial.repairTaskIds?.length ? [...initial.repairTaskIds] : null;
       run.repairTaskIds = null;
       run.agents = [...(run.agents || []), ...result.agents];
       run.stage = 'TESTING';
@@ -1546,7 +1596,9 @@ async function runBuildStage(runId, configuredLlm = {}) {
 async function runValidateStage(runId) {
   const initial = getRun(runId);
   if (!initial || isCancelled(runId)) return initial;
-  const tasks = initial.tasks || [];
+  const allTasks = initial.tasks || [];
+  const validationTaskIds = initial.validationTaskIds?.length ? new Set(initial.validationTaskIds) : null;
+  const tasks = validationTaskIds ? allTasks.filter(task => validationTaskIds.has(task.id)) : allTasks;
   if (!tasks.length) {
     return emitBlocker(runId, {
       station: 'VALIDATE',
@@ -1556,17 +1608,57 @@ async function runValidateStage(runId) {
       allowedActions: ['DISMISS_ALERT']
     });
   }
+  const missingBuildOutput = tasks.filter(task => {
+    const implementationFiles = task.implementationFiles || task.buildOutputs?.coding?.acceptedFiles || [];
+    const testFiles = task.testFiles || task.buildOutputs?.testing?.acceptedFiles || [];
+    return !implementationFiles.length || !testFiles.length;
+  });
+  if (missingBuildOutput.length) {
+    const labels = missingBuildOutput.map(task => task.displayId || task.id).join(', ');
+    updateRun(runId, run => {
+      run.validationAttempt = {
+        id: `validation-attempt-${runId}-${Date.now().toString(36)}`,
+        startedAt: new Date().toISOString(),
+        finishedAt: new Date().toISOString(),
+        status: 'NOT_STARTED',
+        taskIds: tasks.map(task => task.id),
+        tasks: Object.fromEntries(allTasks.map(task => [task.id, { status: 'NOT_RUN', checks: [], validationRunId: null }]))
+      };
+    });
+    return emitBlocker(runId, {
+      station: 'BUILD',
+      code: 'BUILD_OUTPUT_MISSING',
+      title: 'Build Output Missing',
+      cause: `Cannot validate ${labels}: Solution Coder and Test Designer have not materialized both implementation and test files.`,
+      taskId: missingBuildOutput[0].id,
+      allowedActions: ['RESTART_FROM_BUILD', 'RETRY_STAGE', 'DISMISS_ALERT']
+    });
+  }
 
   const { validationProfile } = await loadPolicyBundle();
   const templates = await loadTaskTemplates();
   const templateById = new Map(templates.map(t => [t.id, t]));
+  const validationAttemptId = `validation-attempt-${runId}-${Date.now().toString(36)}`;
 
   updateRun(runId, run => {
     run.status = 'RUNNING';
     run.stage = 'VALIDATING';
     run.currentStation = 'VALIDATE';
     run.activeBlocker = null;
-    run.tasks = (run.tasks || []).map(t => ({
+    // A validation attempt is an isolated view of this execution.  Tasks that
+    // are not part of a targeted retry must never look active because they
+    // retained BUILD/TESTING state from an earlier attempt.
+    run.validationAttempt = {
+      id: validationAttemptId,
+      startedAt: new Date().toISOString(),
+      taskIds: tasks.map(task => task.id),
+      tasks: Object.fromEntries((run.tasks || []).map(task => [task.id, {
+        status: validationTaskIds && !validationTaskIds.has(task.id) ? 'NOT_RUN' : 'RUNNING',
+        checks: [],
+        validationRunId: null
+      }]))
+    };
+    run.tasks = (run.tasks || []).map(t => validationTaskIds && !validationTaskIds.has(t.id) ? t : ({
       ...t,
       status: ['ACCEPTED', 'VALIDATED'].includes(t.status) ? t.status : 'VALIDATING',
       validation: { status: 'RUNNING', checks: [] },
@@ -1580,7 +1672,7 @@ async function runValidateStage(runId) {
   });
 
   try {
-    const allGeneratedTests = [...new Set(tasks.flatMap(t => t.testFiles || []))];
+    const allGeneratedTests = [...new Set(allTasks.flatMap(t => t.testFiles || []))];
     const validationResults = [];
     for (const task of tasks) {
       if (isCancelled(runId)) return getRun(runId);
@@ -1592,6 +1684,14 @@ async function runValidateStage(runId) {
             ? { ...t, validation: { ...gatesMap, status: 'RUNNING', checks: checksSoFar } }
             : t
           );
+          if (run.validationAttempt?.id === validationAttemptId) {
+            run.validationAttempt.tasks[task.id] = {
+              ...(run.validationAttempt.tasks[task.id] || {}),
+              status: 'RUNNING',
+              checks: checksSoFar,
+              validationRunId: null
+            };
+          }
           pushEvent(run, {
             stage: 'VALIDATING',
             status: check.status === 'PASS' ? 'COMPLETED' : 'FAILED',
@@ -1619,6 +1719,14 @@ async function runValidateStage(runId) {
             }
           : t
         );
+        if (run.validationAttempt?.id === validationAttemptId) {
+          run.validationAttempt.tasks[task.id] = {
+            ...(run.validationAttempt.tasks[task.id] || {}),
+            status: validation.status,
+            checks: validation.checks,
+            validationRunId: validation.validationRunId
+          };
+        }
         pushEvent(run, {
           stage: 'VALIDATING',
           status: validation.status === 'PASS' ? 'COMPLETED' : 'FAILED',
@@ -1627,25 +1735,30 @@ async function runValidateStage(runId) {
       });
     }
 
-    // 6th gate: Isolated Docker Harbor Oracle
+    // 6th gate: Isolated Docker Harbor Oracle. Do not spend several minutes
+    // building an Oracle image when task-level gates already prove the run is
+    // invalid; the operator must repair/retry those tasks first.
+    const taskGatesFailed = validationResults.some(result => result.validation.status !== 'PASS');
     updateRun(runId, run => {
       pushEvent(run, {
         stage: 'VALIDATING',
         status: 'RUNNING',
-        message: 'Running isolated Docker Harbor Oracle (non-root, --network none, bounded resources)'
+        message: taskGatesFailed
+          ? 'Skipping Harbor Oracle because one or more task validation gates failed'
+          : 'Running isolated Docker Harbor Oracle (non-root, --network none, bounded resources)'
       });
     });
     // Exclude test files from tasks that already failed their 5 task gates so Harbor Oracle can verify passing sibling tasks cleanly
     const passingTestSet = new Set(validationResults.filter(v => v.validation.status === 'PASS').flatMap(v => v.task.testFiles || []));
-    const failingOnlyTests = [...new Set(
+    const failingOnlyTests = [...new Set([
       validationResults
         .filter(v => v.validation.status !== 'PASS')
-        .flatMap(v => v.task.testFiles || [])
-        .filter(f => !passingTestSet.has(f))
-    )];
-    const oracle = await runHarborOracle(initial.repository, runId, {
-      ignoreTestFiles: failingOnlyTests
-    });
+        .flatMap(v => v.task.testFiles || []),
+      ...(validationTaskIds ? allTasks.filter(task => !validationTaskIds.has(task.id) && !['ACCEPTED', 'VALIDATED'].includes(task.status)).flatMap(task => task.testFiles || []) : [])
+    ].filter(f => !passingTestSet.has(f)))];
+    const oracle = taskGatesFailed
+      ? { status: 'NOT_RUN', exitCode: null, command: 'docker build/run (skipped)', stdout: '', stderr: 'Skipped until task validation gates pass.', durationMs: 0 }
+      : await runHarborOracle(initial.repository, runId, { ignoreTestFiles: failingOnlyTests });
 
     const validatedTasks = [];
     const failedGates = [];
@@ -1704,14 +1817,35 @@ async function runValidateStage(runId) {
           validation: { status: complete.status, passedGates: complete.checks.filter(c => c.status === 'PASS').length, totalGates: complete.checks.length }
         }
       });
+
+      updateRun(runId, run => {
+        if (run.validationAttempt?.id !== validationAttemptId) return;
+        run.validationAttempt.tasks[task.id] = {
+          ...(run.validationAttempt.tasks[task.id] || {}),
+          status: complete.status === 'PASS' ? 'ACCEPTED' : 'REPAIR_PENDING',
+          checks: complete.checks,
+          validationRunId: complete.validationRunId
+        };
+      });
     }
 
-    const acceptedCount = validatedTasks.filter(t => t.status === 'ACCEPTED').length;
-    const rejectedCount = validatedTasks.length - acceptedCount;
+    const mergedTasks = allTasks.map(existing => validatedTasks.find(updatedTask => updatedTask.id === existing.id) || existing);
+    if (!failedGates.length) {
+      const staleFailure = mergedTasks.find(task => task.status === 'REPAIR_PENDING' && task.validation?.checks?.some(check => check.status !== 'PASS'));
+      const staleCheck = staleFailure?.validation?.checks?.find(check => check.status !== 'PASS');
+      if (staleFailure && staleCheck) failedGates.push({ taskId: staleFailure.id, displayId: staleFailure.displayId || staleFailure.id, check: staleCheck });
+    }
+    updateRun(runId, run => {
+      if (run.validationAttempt?.id !== validationAttemptId) return;
+      run.validationAttempt.finishedAt = new Date().toISOString();
+      run.validationAttempt.status = failedGates.length || oracle.status !== 'PASS' ? 'FAILED' : 'COMPLETED';
+    });
+    const acceptedCount = mergedTasks.filter(t => t.status === 'ACCEPTED' || t.status === 'VALIDATED').length;
+    const rejectedCount = mergedTasks.length - acceptedCount;
 
     const updated = updateRun(runId, run => {
       run.oracle = oracle;
-      run.tasks = validatedTasks;
+      run.tasks = mergedTasks;
       run.accepted = acceptedCount;
       run.rejected = rejectedCount;
       run.validationProfile = validationProfile.name;
@@ -1721,13 +1855,13 @@ async function runValidateStage(runId) {
       pushEvent(run, {
         stage: 'VALIDATING',
         status: oracle.status === 'PASS' && rejectedCount === 0 ? 'COMPLETED' : 'FAILED',
-        message: `Validation finished: ${acceptedCount}/${validatedTasks.length} accepted · Harbor Oracle ${oracle.status}`
+        message: `Validation finished: ${acceptedCount}/${mergedTasks.length} accepted · Harbor Oracle ${oracle.status}${validationTaskIds ? ` · repaired ${[...validationTaskIds].join(', ')}` : ''}`
       });
     });
 
     if (failedGates.length > 0 || oracle.status !== 'PASS') {
       const primary = failedGates[0];
-      const maxRepair = initial.maxRepairAttempts ?? 2;
+      const maxRepair = initial.maxRepairAttempts ?? 5;
       const attempts = Math.max(0, ...validatedTasks.map(t => t.retryAttempt || 0));
       const canRepair = attempts < maxRepair;
       const allowedActions = [
@@ -1875,6 +2009,21 @@ async function runExportStage(runId) {
 
 async function handleStageFailure(runId, station, error, options = {}) {
   const message = error?.message || String(error || 'Unexpected stage error');
+  const latest = getRun(runId);
+  const inferredTaskId = options.taskId
+    || message.match(/TASK-\d+/i)?.[0]
+    || String(error?.stack || '').match(/TASK-\d+/i)?.[0]
+    || null;
+  const task = inferredTaskId && latest?.tasks?.find(item => item.id === inferredTaskId || item.displayId === inferredTaskId);
+  const taskRepairable = Boolean(task && (task.retryAttempt || 0) < (latest.maxRepairAttempts ?? 5));
+  if (station === 'BUILD' && taskRepairable) {
+    updateRun(runId, run => {
+      run.tasks = (run.tasks || []).map(item => item.id === task.id
+        ? { ...item, status: 'REPAIR_PENDING', repairFeedback: message }
+        : item
+      );
+    });
+  }
   return emitBlocker(runId, {
     station,
     code: options.code || `${station}_FAILED`,
@@ -1885,7 +2034,10 @@ async function handleStageFailure(runId, station, error, options = {}) {
     command: error?.command || null,
     exitCode: typeof error?.code === 'number' ? error.code : null,
     logs: [error?.stdout, error?.stderr, error?.stack].filter(Boolean).join('\n') || message,
-    allowedActions: options.allowedActions || ['RETRY_STAGE', 'DISMISS_ALERT']
+    taskId: taskRepairable ? task.id : (options.taskId || null),
+    allowedActions: taskRepairable
+      ? [...new Set([...(options.allowedActions || ['RETRY_STAGE', 'DISMISS_ALERT']), 'TRIGGER_TASK_REPAIR'])]
+      : (options.allowedActions || ['RETRY_STAGE', 'DISMISS_ALERT'])
   });
 }
 
@@ -1908,6 +2060,32 @@ async function runStageById(runId, stationId, llmOverride = {}) {
   }
 }
 
+// Terminal/operator entry point for the same canonical validation engine used
+// by the browser. It only selects the scope; it does not create a second
+// validation implementation.
+async function runValidationFromTerminal(runId, { taskId = null } = {}) {
+  const run = getRun(runId);
+  if (!run) throw new Error(`Run not found: ${runId}`);
+  if (run.machine?.isRunning || run.status === 'RUNNING') {
+    throw new Error(`Run ${runId} is already running`);
+  }
+  const selected = taskId
+    ? (run.tasks || []).find(task => task.id === taskId || task.displayId === taskId)
+    : null;
+  if (taskId && !selected) throw new Error(`Task not found: ${taskId}`);
+  updateRun(runId, current => {
+    current.validationTaskIds = selected ? [selected.id] : null;
+    current.activeBlocker = null;
+    current.failureReason = null;
+    pushEvent(current, {
+      stage: 'VALIDATING',
+      status: 'RUNNING',
+      message: `Terminal validation requested${selected ? ` for ${selected.displayId || selected.id}` : ' for all tasks'}`
+    });
+  });
+  return runStageById(runId, 'VALIDATE', run.llm || {});
+}
+
 async function executeAutoPilotFrom(runId, startStation, llmOverride = {}) {
   const startIdx = STATION_IDS.indexOf(startStation);
   if (startIdx < 0) throw new Error(`Invalid station: ${startStation}`);
@@ -1918,35 +2096,10 @@ async function executeAutoPilotFrom(runId, startStation, llmOverride = {}) {
     const stationId = STATION_IDS[idx];
     latest = await runStageById(runId, stationId, llmOverride);
     if (!latest) break;
-    // Auto-Pilot bounded self-healing: if VALIDATE emits REPAIR_REQUIRED within repair budget, feed the exact error trace back into BUILD
-    if (
-      stationId === 'VALIDATE' &&
-      latest.status === 'BLOCKED' &&
-      latest.executionMode !== 'step_by_step' &&
-      latest.activeBlocker?.severity === 'REPAIR_REQUIRED'
-    ) {
-      const maxRepair = latest.maxRepairAttempts ?? 2;
-      const attempts = Math.max(0, ...(latest.tasks || []).map(t => t.retryAttempt || 0));
-      if (attempts < maxRepair) {
-        const blocker = latest.activeBlocker;
-        const traceSnippet = String(blocker.logs || '').slice(-900);
-        const feedback = `${blocker.title}: ${blocker.cause}\n${traceSnippet}`.trim();
-        updateRun(runId, r => {
-          r.activeBlocker = null;
-          r.repairFeedback = feedback;
-          r.status = 'RUNNING';
-          r.tasks = (r.tasks || []).map(t => t.status === 'ACCEPTED' ? t : { ...t, retryAttempt: (t.retryAttempt || 0) + 1, status: 'REPAIR_PENDING' });
-          pushEvent(r, {
-            stage: 'BUILD',
-            status: 'RUNNING',
-            message: `Auto-Pilot self-healing repair (${attempts + 1}/${maxRepair}): feeding validation error trace back to BUILD`
-          });
-        });
-        latest = getRun(runId);
-        idx = STATION_IDS.indexOf('BUILD') - 1;
-        continue;
-      }
-    }
+    // Validation failures are deliberately manual. Auto-Pilot must stop at the
+    // Validate station and preserve the evidence/blocker so the operator can
+    // choose task-scoped repair, retry validation, quarantine, or restart Build.
+    // Never silently feed validation output back into Build.
     // Pause on human-in-the-loop approval or any blocker/failure
     if (latest.status === 'AWAITING_APPROVAL' || latest.status === 'BLOCKED' || latest.status === 'FAILED' || latest.status === 'CANCELLED') {
       break;
@@ -2020,6 +2173,7 @@ async function recover(runId, action, payload = {}) {
     if (station === 'INTAKE') {
       const baseline = await runBaseline(run.repository);
       return updateRun(runId, r => {
+        r.llm = { ...(r.llm || {}), ...publicLlmConfig(llm) };
         r.repository.baseline = baseline;
         if (baseline.status === 'PASS') {
           r.activeBlocker = null;
@@ -2043,15 +2197,16 @@ async function recover(runId, action, payload = {}) {
   }
 
   if (action === 'TRIGGER_REPAIR') {
-    const maxRepair = run.maxRepairAttempts ?? 2;
+    const maxRepair = run.maxRepairAttempts ?? 5;
     const llm = resolveRunLlm(runId, payload.llm || {}, run.llm || {});
     const prevBlocker = run.activeBlocker;
     const feedback = prevBlocker ? `${prevBlocker.title}: ${prevBlocker.cause}` : (run.failureReason || '');
     updateRun(runId, r => {
+      r.llm = { ...(r.llm || {}), ...publicLlmConfig(llm) };
       r.activeBlocker = null;
       r.repairFeedback = feedback;
       r.tasks = (r.tasks || []).map(t => t.status === 'ACCEPTED' ? t : { ...t, retryAttempt: (t.retryAttempt || 0) + 1, status: 'REPAIR_PENDING' });
-      pushEvent(r, { stage: 'BUILD', status: 'RUNNING', message: `Policy repair triggered (limit ${maxRepair}) with diagnostic feedback` });
+      pushEvent(r, { stage: 'BUILD', status: 'RUNNING', message: `Policy repair triggered (limit ${maxRepair}) with diagnostic feedback · ${llm.model}` , details: { provider: resolveProvider(llm), model: llm.model } });
     });
     const runner = run.executionMode !== 'step_by_step'
       ? executeAutoPilotFrom(runId, 'BUILD', llm)
@@ -2066,10 +2221,11 @@ async function recover(runId, action, payload = {}) {
     const task = (run.tasks || []).find(item => item.id === taskId || item.displayId === taskId);
     if (!task) throw new Error(`Task not found: ${taskId}`);
     if (task.status === 'ACCEPTED' || task.status === 'VALIDATED') throw new Error(`${task.displayId || task.id} is already accepted`);
-    const maxRepair = run.maxRepairAttempts ?? 2;
+    const maxRepair = run.maxRepairAttempts ?? 5;
     if ((task.retryAttempt || 0) >= maxRepair) throw new Error(`${task.displayId || task.id} has reached the repair limit`);
     const llm = resolveRunLlm(runId, payload.llm || {}, run.llm || {});
     updateRun(runId, r => {
+      r.llm = { ...(r.llm || {}), ...publicLlmConfig(llm) };
       r.activeBlocker = null;
       r.failureReason = null;
       r.repairFeedback = '';
@@ -2086,7 +2242,7 @@ async function recover(runId, action, payload = {}) {
           }
         : item
       );
-      pushEvent(r, { stage: 'BUILD', status: 'RUNNING', taskId: task.id, message: `Task-scoped repair started for ${task.displayId || task.id}` });
+      pushEvent(r, { stage: 'BUILD', status: 'RUNNING', taskId: task.id, message: `Task-scoped repair started for ${task.displayId || task.id} · ${llm.model}`, details: { provider: resolveProvider(llm), model: llm.model } });
     });
     const runner = run.executionMode !== 'step_by_step'
       ? executeAutoPilotFrom(runId, 'BUILD', llm)
@@ -2100,11 +2256,12 @@ async function recover(runId, action, payload = {}) {
     const station = action === 'RESTART_FROM_SPECIFY' ? 'SPECIFY' : action === 'RESTART_FROM_BUILD' ? 'BUILD' : (payload.station || 'BUILD');
     const llm = resolveRunLlm(runId, payload.llm || {}, run.llm || {});
     updateRun(runId, r => {
+      r.llm = { ...(r.llm || {}), ...publicLlmConfig(llm) };
       r.activeBlocker = null;
       r.failureReason = null;
       r.package = null;
       r.resumeAttempts = [...(r.resumeAttempts || []), { stage: station, at: new Date().toISOString() }];
-      pushEvent(r, { stage: station, status: 'RUNNING', message: `Orchestrator restarting run from ${station}` });
+      pushEvent(r, { stage: station, status: 'RUNNING', message: `Orchestrator restarting run from ${station} · ${llm.model}`, details: { provider: resolveProvider(llm), model: llm.model } });
     });
     const runner = run.executionMode !== 'step_by_step'
       ? executeAutoPilotFrom(runId, station, llm)
@@ -2151,6 +2308,23 @@ async function cancelRun(runId) {
   return updated;
 }
 
+async function cleanupRunDocker(runId, { confirmed = false } = {}) {
+  const run = getRun(runId);
+  if (!run) throw new Error(`Run ${runId} not found`);
+  if (!confirmed) throw new Error('Docker cleanup requires explicit operator confirmation');
+  if (run.machine?.isRunning || run.status === 'RUNNING') {
+    throw new Error('Cannot clean Docker resources while the run is still running');
+  }
+  const result = await cleanupDockerForRun(runId);
+  return updateRun(runId, current => {
+    current.dockerCleanup = { ...result, status: 'COMPLETED', at: new Date().toISOString() };
+    pushEvent(current, {
+      stage: 'CLEANUP', status: 'COMPLETED',
+      message: `Removed ${result.removed.length} run-scoped Docker image${result.removed.length === 1 ? '' : 's'}; ${result.missing.length} already absent`
+    });
+  });
+}
+
 async function diagnoseActiveBlocker(runId, { force = false } = {}) {
   const run = getRun(runId);
   if (!run) throw new Error('Run not found');
@@ -2180,10 +2354,12 @@ module.exports = {
   seedOperatorProposals,
   seedOperatorBuild,
   advance,
+  runValidationFromTerminal,
   setExecutionMode,
   recover,
   diagnoseActiveBlocker,
   cancelRun,
+  cleanupRunDocker,
   createBlocker,
   emitBlocker
 };

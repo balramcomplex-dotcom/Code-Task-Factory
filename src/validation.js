@@ -14,6 +14,51 @@ function digest(contents) { return `sha256:${crypto.createHash('sha256').update(
 function safeName(value) { return String(value).replace(/[^a-zA-Z0-9._-]/g, '_'); }
 function render(value, variables) { return value.replace(/\{\{([^}]+)\}\}/g, (_, key) => variables[key] ?? ''); }
 
+async function prepareTaskValidationWorkspace(runId, task, repository, onLog = () => {}) {
+  const sourceRoot = path.resolve(repository.path);
+  const workspaceRoot = path.join(ROOT, 'data', 'validation-workspaces', safeName(runId), safeName(task.id));
+  fs.rmSync(workspaceRoot, { recursive: true, force: true });
+  fs.mkdirSync(workspaceRoot, { recursive: true });
+
+  let isolatedFromCommit = false;
+  try {
+    // Git archive gives validation the pinned, unmodified repository rather
+    // than the shared build workspace. This is the strongest isolation mode.
+    const archive = await exec('git', ['archive', '--format=tar', repository.sourceCommit], {
+      cwd: sourceRoot,
+      encoding: 'buffer',
+      maxBuffer: 512 * 1024 * 1024
+    });
+    const archivePath = path.join(ROOT, 'data', 'validation-workspaces', `${safeName(runId)}-${safeName(task.id)}.tar`);
+    fs.writeFileSync(archivePath, archive.stdout);
+    await exec('tar', ['-xf', archivePath, '-C', workspaceRoot], { cwd: ROOT, timeout: 120000 });
+    fs.rmSync(archivePath, { force: true });
+    isolatedFromCommit = true;
+  } catch {
+    // Local fixture runs may not have a usable pinned Git commit. Keep a
+    // filtered copy as a safe fallback and record that fact in the log.
+    fs.cpSync(sourceRoot, workspaceRoot, {
+      recursive: true,
+      verbatimSymlinks: true,
+      filter: source => !['.git', 'node_modules', '.forge-venv', '.forge-build', 'data'].includes(path.basename(source))
+    });
+  }
+
+  const generatedFiles = [...new Set([...(task.implementationFiles || []), ...(task.testFiles || [])])];
+  for (const relativeFile of generatedFiles) {
+    const sourceFile = path.resolve(sourceRoot, relativeFile);
+    const targetFile = path.resolve(workspaceRoot, relativeFile);
+    if (!targetFile.startsWith(`${workspaceRoot}${path.sep}`) || !sourceFile.startsWith(`${sourceRoot}${path.sep}`)) continue;
+    if (!fs.existsSync(sourceFile)) continue;
+    fs.mkdirSync(path.dirname(targetFile), { recursive: true });
+    fs.copyFileSync(sourceFile, targetFile);
+  }
+  onLog(`Prepared isolated validation workspace for ${task.displayId || task.id}${isolatedFromCommit ? ' from pinned commit' : ' from filtered run copy'}`);
+  // The intake baseline proves the source snapshot, but this workspace must
+  // execute its own baseline/regression command against its own filesystem.
+  return { ...repository, path: workspaceRoot, baseline: { ...(repository.baseline || {}), status: 'PENDING' }, validationWorkspace: true, isolatedFromCommit };
+}
+
 async function executeDefinition(definition, variables, timeoutSeconds) {
   const command = definition.command_json;
   const args = (command.args || []).map(arg => render(arg, variables));
@@ -114,7 +159,17 @@ function detectTestRunnerCommand(repoPath, testFiles, language = 'javascript', i
     try {
       const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
       const deps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
+      const declaredManager = String(pkg.packageManager || '').split('@')[0].trim().toLowerCase();
       const testScript = String(pkg.scripts?.test || '');
+      const testArgs = relTests.map(file => JSON.stringify(file)).join(' ');
+      if (declaredManager === 'nub') {
+        // Nub is the repository contract. The fallback is only for hosts where
+        // the bootstrap installer cannot expose the nub binary on PATH.
+        return {
+          bin: 'sh',
+          args: ['-c', `(command -v nub >/dev/null 2>&1 && nub exec --node vitest run ${testArgs}) || (command -v corepack >/dev/null 2>&1 && corepack pnpm exec vitest run --no-typecheck ${testArgs}) || (npx -y pnpm@9 exec vitest run --no-typecheck ${testArgs})`]
+        };
+      }
       if (deps.vitest || testScript.includes('vitest') || fs.existsSync(path.join(repoPath, 'pnpm-workspace.yaml'))) {
         const localVitest = path.join(repoPath, 'node_modules', '.bin', 'vitest');
         if (fs.existsSync(localVitest)) return { bin: localVitest, args: ['run', '--no-typecheck', ...relTests] };
@@ -151,7 +206,9 @@ function dockerPyArgs(image, repoPath, pytestArgs) {
 
 async function runDynamicTaskValidation(runId, task, profile, repository, onGateComplete = () => {}, allGeneratedTests = [], onLog = () => {}) {
   const timeout = profile?.timeout_seconds || 120;
-  const repoPath = path.resolve(repository.path);
+  const validationRepository = await prepareTaskValidationWorkspace(runId, task, repository, onLog);
+  const repoPath = path.resolve(validationRepository.path);
+  repository = validationRepository;
   const isPython = repository.language === 'python';
   const results = [];
   const pushCheck = check => {
@@ -199,6 +256,15 @@ async function runDynamicTaskValidation(runId, task, profile, repository, onGate
     const excludeArgs = ignoredTests.flatMap(file => ['--exclude', file]);
     if (fs.existsSync(localVitest)) {
       return execShellCheck(checkName, localVitest, ['run', '--no-typecheck', ...excludeArgs], repoPath, 0, timeout);
+    }
+    let declaredManager = '';
+    try {
+      const pkg = JSON.parse(fs.readFileSync(path.join(repoPath, 'package.json'), 'utf8'));
+      declaredManager = String(pkg.packageManager || '').split('@')[0].trim().toLowerCase();
+    } catch { /* use detected command */ }
+    if (declaredManager === 'nub') {
+      const excludes = ignoredTests.map(file => ` --exclude ${JSON.stringify(file)}`).join('');
+      return execShellCheck(checkName, 'sh', ['-c', `(command -v nub >/dev/null 2>&1 && nub run test) || (command -v corepack >/dev/null 2>&1 && corepack pnpm exec vitest run --no-typecheck${excludes}) || (npx -y pnpm@9 exec vitest run --no-typecheck${excludes})`], repoPath, 0, timeout);
     }
     if (baseBin === 'pnpm') {
       const excludes = ignoredTests.map(file => ` --exclude ${JSON.stringify(file)}`).join('');
@@ -304,7 +370,7 @@ async function runDynamicTaskValidation(runId, task, profile, repository, onGate
 }
 
 async function appendOracleResult(runId, task, validation, oracle) {
-  const result = { checkName: 'harbor_oracle', command: oracle.command, expectedExitCode: 0, exitCode: oracle.exitCode, status: oracle.status === 'PASS' ? 'PASS' : 'FAIL', stdout: oracle.stdout || '', stderr: oracle.stderr || '', durationMs: oracle.durationMs || 0 };
+  const result = { checkName: 'harbor_oracle', command: oracle.command, expectedExitCode: 0, exitCode: oracle.exitCode, status: oracle.status === 'PASS' ? 'PASS' : oracle.status === 'NOT_RUN' ? 'NOT RUN' : 'FAIL', stdout: oracle.stdout || '', stderr: oracle.stderr || '', durationMs: oracle.durationMs || 0 };
   const stdout = await writeEvidence(runId, task.id, 'harbor-oracle-stdout', result.stdout);
   const stderr = await writeEvidence(runId, task.id, 'harbor-oracle-stderr', result.stderr);
   await query('INSERT INTO artifacts(artifact_id, run_id, task_id, kind, path, checksum, metadata_json) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (artifact_id) DO NOTHING', [stdout.artifactId, runId, `${runId}:${task.id}`, 'validation-stdout', stdout.path, stdout.checksum, JSON.stringify({ checkName: result.checkName })]);

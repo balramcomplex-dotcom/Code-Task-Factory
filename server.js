@@ -70,6 +70,13 @@ async function route(req, res) {
   const openMatch = url.pathname.match(/^\/api\/v1\/factory-runs\/([^/]+)\/open-package$/);
   if (req.method === 'POST' && openMatch) return openPackageFolder(req, res, openMatch[1]);
 
+  const cleanupDockerMatch = url.pathname.match(/^\/api\/v1\/factory-runs\/([^/]+)\/cleanup-docker$/);
+  if (req.method === 'POST' && cleanupDockerMatch) {
+    const input = await body(req);
+    if (input.confirmed !== true) return json(res, 400, { error: 'Explicit confirmation is required' });
+    return json(res, 200, await orchestrator.cleanupRunDocker(cleanupDockerMatch[1], { confirmed: true }));
+  }
+
   const proposalsMatch = url.pathname.match(/^\/api\/v1\/factory-runs\/([^/]+)\/proposals$/);
   if (req.method === 'GET' && proposalsMatch) {
     return json(res, 200, await factory.loadDiscoveryProposals(proposalsMatch[1]));

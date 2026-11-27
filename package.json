@@ -6,7 +6,8 @@
   "scripts": {
     "start": "node server.js",
     "test": "node --test test/*.test.js",
-    "db:migrate": "node db/migrate.js"
+    "db:migrate": "node db/migrate.js",
+    "validate:run": "node scripts/validate-run.js"
   },
   "dependencies": {
     "dotenv": "^16.4.7",

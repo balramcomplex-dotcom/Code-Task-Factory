@@ -16,7 +16,7 @@ ALTER TABLE state_definitions ADD COLUMN IF NOT EXISTS execution_stage BOOLEAN N
 UPDATE state_definitions SET execution_stage = name IN ('SPECIFIED','CODING','TESTING','VALIDATING','PACKAGING');
 
 INSERT INTO policy_definitions(policy_id, name, version, config_json) VALUES
-('factory-strict-v1','factory-strict',1,'{"targetAccepted":5,"candidateBudget":15,"maxRepairAttempts":2,"difficulty":{"easy":2,"medium":2,"hard":1}}'),
+('factory-strict-v1','factory-strict',1,'{"targetAccepted":5,"candidateBudget":15,"maxRepairAttempts":5,"difficulty":{"easy":2,"medium":2,"hard":1}}'),
 ('failure-default-v1','failure-default',1,'{"repositoryInaccessible":"FAIL_RUN","baselineFailure":"BLOCK","duplicateCandidate":"REGENERATE","timeout":"QUARANTINE","packageFailure":"REJECT"}')
 ON CONFLICT DO NOTHING;
 

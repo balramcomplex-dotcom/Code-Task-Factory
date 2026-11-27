@@ -1,5 +1,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
+const http = require('node:http');
+const https = require('node:https');
 const path = require('node:path');
 require('dotenv').config();
 const { loadAgentDefinitions, loadActivePrompts } = require('./db-store');
@@ -32,6 +34,48 @@ function provider(config = {}) {
 }
 
 function model(config = {}) { return normalizeConfig(config).model; }
+
+function postOllamaJson(endpoint, body, signal) {
+  return new Promise((resolve, reject) => {
+    const target = new URL(endpoint);
+    const transport = target.protocol === 'https:' ? https : http;
+    const request = transport.request({
+      protocol: target.protocol,
+      hostname: target.hostname,
+      port: target.port || (target.protocol === 'https:' ? 443 : 80),
+      path: `${target.pathname}${target.search}`,
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'content-length': Buffer.byteLength(body)
+      }
+    }, response => {
+      const chunks = [];
+      response.setEncoding('utf8');
+      response.on('data', chunk => chunks.push(chunk));
+      response.on('end', () => {
+        const text = chunks.join('');
+        let payload;
+        try {
+          payload = JSON.parse(text);
+        } catch {
+          reject(new Error(`Ollama returned invalid JSON (HTTP ${response.statusCode})`));
+          return;
+        }
+        resolve({ ok: (response.statusCode || 500) >= 200 && (response.statusCode || 500) < 300, status: response.statusCode || 500, json: async () => payload });
+      });
+    });
+    const abort = () => request.destroy(Object.assign(new Error('Execution cancelled by operator'), { name: 'AbortError' }));
+    if (signal?.aborted) return abort();
+    signal?.addEventListener('abort', abort, { once: true });
+    request.on('error', error => {
+      signal?.removeEventListener('abort', abort);
+      reject(error);
+    });
+    request.write(body);
+    request.end();
+  });
+}
 
 async function callGemini(prompt, input, config, signal) {
   const selected = normalizeConfig(config);
@@ -166,11 +210,7 @@ async function callOllama(prompt, input, config, signal) {
   const controller = providerController(signal);
   const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
   try {
-    const request = outputBudget => fetch(`${selected.endpoint}/api/chat`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      signal: controller.signal,
-      body: JSON.stringify({
+    const request = outputBudget => postOllamaJson(`${selected.endpoint}/api/chat`, JSON.stringify({
         model: selected.model,
         stream: false,
         format: 'json',
@@ -179,8 +219,7 @@ async function callOllama(prompt, input, config, signal) {
           { role: 'system', content: prompt.system_prompt },
           { role: 'user', content: JSON.stringify(input) }
         ]
-      })
-    });
+      }), controller.signal);
     response = await request(numPredict);
   } catch (error) {
     if (timedOut) {
@@ -211,11 +250,7 @@ async function callOllama(prompt, input, config, signal) {
   if (!response.ok) throw new Error(`Ollama request failed with HTTP ${response.status}`);
   let payload = await response.json();
   if (payload.done_reason === 'length' && retryPredict > numPredict) {
-    response = await fetch(`${selected.endpoint}/api/chat`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      signal: controller.signal,
-      body: JSON.stringify({
+    response = await postOllamaJson(`${selected.endpoint}/api/chat`, JSON.stringify({
         model: selected.model,
         stream: false,
         format: 'json',
@@ -224,8 +259,7 @@ async function callOllama(prompt, input, config, signal) {
           { role: 'system', content: prompt.system_prompt },
           { role: 'user', content: JSON.stringify(input) }
         ]
-      })
-    });
+      }), controller.signal);
     if (!response.ok) throw new Error(`Ollama retry failed with HTTP ${response.status}`);
     payload = await response.json();
   }
@@ -284,6 +318,10 @@ async function runAgent(agent, prompt, input, outputFactory, llmConfig, progress
     const isPy = input.repositoryLanguage === 'python';
     const isCpp = input.repositoryLanguage === 'cpp';
     const dep = input.dependencyGraph || {};
+    const tc = input.testConventions || {};
+    const sampleRule = Array.isArray(tc.samples) && tc.samples.length
+      ? ` Repository test exemplars are authoritative for file headers, imports/includes, namespaces, fixtures, and assertion style. Inspect testConventions.samples before writing code and follow the matching sample; do not invent a new harness or import path. Convention guidance: ${(tc.guidance || []).join(' ')}`
+      : '';
     const modRule = isJs && input.moduleSystem === 'commonjs' ? ' CRITICAL: Repository uses CommonJS (require/module.exports). NEVER use ESM import/export syntax.' : '';
     const depsRule = Array.isArray(dep.allowedRuntimeDeps) && dep.allowedRuntimeDeps.length
       ? ` Allowed third-party runtime dependencies: [${dep.allowedRuntimeDeps.join(', ')}]. NEVER import any unlisted external package.`
@@ -291,8 +329,8 @@ async function runAgent(agent, prompt, input, outputFactory, llmConfig, progress
     const pyRule = isPy ? ` CRITICAL FOR PYTHON: Implement the feature in the EXACT path given by specification.targetModule using ONLY Python stdlib and the repository package ("${dep.importRoot || 'click'}"). Include EVERY stdlib import you reference (e.g. textwrap, re, json, os, pathlib). Export every exact name and signature listed in specification.exportedSymbols. If implementing a function/decorator that wraps a Python function, return a plain callable wrapper function (def wrapper(*args, **kwargs): return func(*args, **kwargs)) unless the spec explicitly requires returning a click.Command object. Give optional context/parameter arguments default values (e.g. param=None, ctx=None) so methods work whether called with 1 argument or full Click arguments. Do NOT modify existing large files.` : '';
     const cppRule = isCpp ? ' CRITICAL FOR C++: Implement the feature as a self-contained C++17 header file at specification.targetModule using standard C++17 headers and #include <json/json.h>. Define every class/function in specification.exportedSymbols inline (with header guards / #pragma once) so it compiles cleanly without modifying CMakeLists.txt.' : '';
     const additiveRule = ' CRITICAL SAFETY RULE: NEVER overwrite or truncate existing large repository files. Create the NEW self-contained feature module specified in specification.targetModule.';
-    const repairRule = input.repairFeedback ? ' A compact validationFailure is included in the input. Use it as the sole failure trace and fix that exact issue; do not expect duplicated traceback text in the instructions.' : '';
-    prompt = { ...prompt, system_prompt: `${prompt.system_prompt} Return JSON with taskId equal to specification.taskId and a files array containing ONLY files for this task. Every item must be {path,content}; content must be complete, syntactically valid source code. Do not include tests, files for another task, commentary, markdown fences, or patch fragments.${additiveRule}${pyRule}${cppRule}${modRule}${depsRule}${repairRule}` };
+    const repairRule = input.repairFeedback ? ' A compact validationFailure is included in the input. Use it as the sole failure trace and fix that exact issue; do not expect duplicated traceback text in the instructions. A repositoryContext pack may contain authoritative base-class, constructor, and test-harness excerpts captured during intake; inspect it before changing an implementation contract.' : '';
+    prompt = { ...prompt, system_prompt: `${prompt.system_prompt} Return JSON with taskId equal to specification.taskId and a files array containing ONLY files for this task. Every item must be {path,content}; content must be complete, syntactically valid source code. Do not include tests, files for another task, commentary, markdown fences, or patch fragments.${additiveRule}${pyRule}${cppRule}${modRule}${depsRule}${sampleRule}${repairRule}` };
   }
   if (agent?.id === 'test-designer' && input?.mode === 'test-design' && prompt) {
     const isJs = input.repositoryLanguage === 'javascript';
@@ -300,6 +338,9 @@ async function runAgent(agent, prompt, input, outputFactory, llmConfig, progress
     const isCpp = input.repositoryLanguage === 'cpp';
     const dep = input.dependencyGraph || {};
     const tc = input.testConventions || {};
+    const sampleRule = Array.isArray(tc.samples) && tc.samples.length
+      ? ` REPOSITORY TEST EXEMPLARS: The files in testConventions.samples are the authoritative reference for headers, imports/includes, namespaces, fixtures, command setup, test blocks, and assertion semantics. Read them before writing the test. Match the applicable sample instead of inventing syntax. Convention guidance: ${(tc.guidance || []).join(' ')}`
+      : '';
     const depAnalysisRule = ` MANDATORY DEPENDENCY ANALYSIS BEFORE WRITING TESTS: First verify (a) the exact import statement for specification.targetModule using "${dep.localImportPrefix || 'local import'}", (b) the exact test runner "${tc.testRunner || input.testRunner || 'pytest'}" matching testConventions.exemplar, and (c) that EVERY third-party import is in allowedTestDeps: [${(dep.allowedTestDeps || input.installedDependencies || []).join(', ')}] (or language stdlib). NEVER invent uninstalled packages, fixtures, or helpers. Include a "dependencyAnalysis": {"targetImport": "...", "testRunner": "...", "thirdPartyDepsUsed": []} field alongside "files".`;
     const modRule = isJs && input.moduleSystem === 'commonjs' ? ' CRITICAL: Repository uses CommonJS (require/module.exports). NEVER use ESM import/export syntax.' : '';
     const runnerRule = (tc.testRunner || input.testRunner) ? ` Use ${tc.testRunner || input.testRunner} syntax matching the repository test suite.` : '';
@@ -312,11 +353,11 @@ async function runAgent(agent, prompt, input, outputFactory, llmConfig, progress
       ? ' REPAIR TEST FILE: Replace the exact file at specification.testFile with a complete, concise test file. This is an intentional replacement of the previous generated test, not a request for a patch fragment.'
       : ' Create a NEW dedicated, concise test file (under 120 lines, do NOT overwrite existing test files) that tests the new feature requirements independently.';
     const referenceMatchRule = ' CRITICAL: Inspect only the implementation files in referenceImplementation and ensure every test call, argument list, return value assertion, and expected exception matches the implementation and frozen specification so the tests pass against referenceImplementation and fail when referenceImplementation is stashed or mutated.';
-    const repairRule = input.repairFeedback ? ' A compact validationFailure is included in the input. Use it as the sole failure trace and fix that exact issue; do not expect duplicated traceback text in the instructions.' : '';
+    const repairRule = input.repairFeedback ? ' A compact validationFailure is included in the input. Use it as the sole failure trace and fix that exact issue; do not expect duplicated traceback text in the instructions. A repositoryContext pack may contain authoritative base-class, constructor, and test-harness excerpts captured during intake; inspect it before changing the test contract.' : '';
     const collectionSetupRule = input.repairFeedback && /ERROR collecting|at setup of|during collection|fixture/i.test(String(input.repairFeedback))
       ? ' COLLECTION/SETUP FAILURE REPAIR: The previous test file failed before test execution. Rewrite the complete test file now; do not preserve its decorators, fixture setup, imports, or invocation pattern merely because they were present. The replacement must import only the specified feature and must collect successfully before asserting behavior.'
       : '';
-    prompt = { ...prompt, system_prompt: `${prompt.system_prompt} Return JSON with taskId equal to specification.taskId, "dependencyAnalysis", and a "files" array containing ONLY tests for this task. Every item in files must be {path,content}; content must be complete, syntactically valid test code. Do not include implementation files, files for another task, commentary, markdown fences, or patch fragments.${depAnalysisRule}${newTestRule}${referenceMatchRule}${pyRule}${cppRule}${modRule}${runnerRule}${repairRule}${collectionSetupRule}` };
+    prompt = { ...prompt, system_prompt: `${prompt.system_prompt} Return JSON with taskId equal to specification.taskId, "dependencyAnalysis", and a "files" array containing ONLY tests for this task. Every item in files must be {path,content}; content must be complete, syntactically valid test code. Do not include implementation files, files for another task, commentary, markdown fences, or patch fragments.${sampleRule}${depAnalysisRule}${newTestRule}${referenceMatchRule}${pyRule}${cppRule}${modRule}${runnerRule}${repairRule}${collectionSetupRule}` };
   }
   if (signal?.aborted) throw new Error('Execution cancelled by operator');
   const selectedProvider = provider(llmConfig); const started = Date.now();
@@ -402,6 +443,14 @@ async function runAgentPipeline(repo, tasks, policy = { config_json: { targetAcc
 async function runDiscoveryPipeline(repo, policy = { config_json: { targetAccepted: 5, candidateBudget: 15 } }, llmConfig = {}, progress = () => {}, signal) {
   const agents = await loadAgentDefinitions(); const prompts = await loadActivePrompts(); const get = id => agents.find(agent => agent.id === id); const prompt = id => prompts.find(item => item.agent_id === id);
   const staticProfile = repo.staticProfile || profileRepository(repo);
+  const selectedDifficulty = ['easy', 'medium', 'hard'].includes(String(repo.difficultyMode || '').toLowerCase())
+    ? String(repo.difficultyMode).toLowerCase()
+    : null;
+  // API excerpts are reserved for targeted Build repairs. Discovery needs the
+  // compact repository profile only; sending source excerpts here inflates
+  // the analyst/planner context and can trigger model token limits.
+  const discoveryProfile = { ...staticProfile };
+  delete discoveryProfile.apiContext;
   const fileList = (repo.files || []).slice(0, 120);
   const analyst = await runAgent(
     get('repo-analyst'),
@@ -411,12 +460,12 @@ async function runDiscoveryPipeline(repo, policy = { config_json: { targetAccept
       sourceCommit: repo.sourceCommit,
       language: repo.language,
       fileCount: (repo.files || []).length,
-      staticProfile,
+      staticProfile: discoveryProfile,
       files: fileList,
       testCommands: repo.testCommands,
       baseline: repo.baseline
     },
-    () => ({ architecture: 'Repository profile derived from the supplied snapshot', languages: [repo.language], staticProfile, files: fileList, tests: repo.tests, baseline: repo.baseline }),
+    () => ({ architecture: 'Repository profile derived from the supplied snapshot', languages: [repo.language], staticProfile: discoveryProfile, files: fileList, tests: repo.tests, baseline: repo.baseline }),
     llmConfig,
     progress,
     signal
@@ -434,6 +483,7 @@ async function runDiscoveryPipeline(repo, policy = { config_json: { targetAccept
         testConventions: { testRunner: staticProfile.testConventions?.testRunner, testDirectory: staticProfile.testConventions?.testDirectory, testFilePattern: staticProfile.testConventions?.testFilePattern },
         dependencyGraph: staticProfile.dependencyGraph
       },
+      difficultyMode: selectedDifficulty || 'mixed',
       target: policy.config_json.targetAccepted,
       candidateBudget: policy.config_json.candidateBudget
     },
@@ -610,7 +660,24 @@ async function runBuildPipeline(repo, tasks, specifications, llmConfig = {}, pro
   const prompts = await loadActivePrompts();
   const get = id => agents.find(agent => agent.id === id);
   const prompt = id => prompts.find(item => item.agent_id === id);
-  const staticProfile = repo.staticProfile || profileRepository(repo);
+  const freshProfile = profileRepository(repo);
+  const staticProfile = {
+    ...freshProfile,
+    ...(repo.staticProfile || {}),
+    apiContext: repo.staticProfile?.apiContext || freshProfile.apiContext,
+    // Keep newly discovered test exemplars even when a run carries an older
+    // persisted static profile from before convention sampling was added.
+    testConventions: {
+      ...(freshProfile.testConventions || {}),
+      ...(repo.staticProfile?.testConventions || {}),
+      samples: repo.staticProfile?.testConventions?.samples?.length
+        ? repo.staticProfile.testConventions.samples
+        : freshProfile.testConventions?.samples || [],
+      guidance: repo.staticProfile?.testConventions?.guidance?.length
+        ? repo.staticProfile.testConventions.guidance
+        : freshProfile.testConventions?.guidance || []
+    }
+  };
   const conventions = {
     moduleSystem: staticProfile.manifest?.moduleSystem || detectRepoConventions(repo).moduleSystem,
     testRunner: staticProfile.manifest?.testRunner || detectRepoConventions(repo).testRunner,
@@ -629,6 +696,7 @@ async function runBuildPipeline(repo, tasks, specifications, llmConfig = {}, pro
     const task = tasks[i];
     const taskFeedback = compactRepairFeedback(task.repairFeedback || repairFeedback || '');
     const repairBundle = taskFeedback ? readRepairBundle(repo, task) : null;
+    const repositoryContext = taskFeedback ? staticProfile.apiContext : undefined;
     const repairDirective = taskFeedback
       ? 'REPAIR MODE: Rewrite the complete implementation and test bundle from scratch. Treat the prior files below as context only; do not preserve a failing call, assertion, signature, import, or fixture merely because it already exists. Return complete replacement files for every affected implementation and test path. The replacement test file must be executable against the replacement implementation and the frozen specification.'
       : '';
@@ -644,7 +712,7 @@ async function runBuildPipeline(repo, tasks, specifications, llmConfig = {}, pro
     let run = await runAgent(
       coderAgent,
       prompt('solution-coder'),
-      { mode: 'implementation', repository: repo.sourceCommit, repositoryLanguage: repo.language, moduleSystem: conventions.moduleSystem, testRunner: conventions.testRunner, installedDependencies: conventions.installedDependencies, dependencyGraph: staticProfile.dependencyGraph, manifest: taskFeedback ? { ecosystem: staticProfile.manifest?.ecosystem, packageName: staticProfile.manifest?.packageName, importRoot: staticProfile.manifest?.importRoot, testRunner: staticProfile.manifest?.testRunner } : staticProfile.manifest, fileList: taskFeedback ? [] : fileList, repairFeedback: taskFeedback, repairDirective, priorBundle: repairBundle, specification: spec, existingFiles: taskFeedback ? [] : existingFiles },
+      { mode: 'implementation', repository: repo.sourceCommit, repositoryLanguage: repo.language, moduleSystem: conventions.moduleSystem, testRunner: conventions.testRunner, installedDependencies: conventions.installedDependencies, dependencyGraph: staticProfile.dependencyGraph, testConventions: staticProfile.testConventions, repositoryContext, manifest: taskFeedback ? { ecosystem: staticProfile.manifest?.ecosystem, packageName: staticProfile.manifest?.packageName, importRoot: staticProfile.manifest?.importRoot, testRunner: staticProfile.manifest?.testRunner } : staticProfile.manifest, fileList: taskFeedback ? [] : fileList, repairFeedback: taskFeedback, repairDirective, priorBundle: repairBundle, specification: spec, existingFiles: taskFeedback ? [] : existingFiles },
       () => ({ patches: [{ taskId: task.id, files: task.sourceFiles || [], status: 'GENERATED' }] }),
       llmConfig,
       progress,
@@ -657,7 +725,7 @@ async function runBuildPipeline(repo, tasks, specifications, llmConfig = {}, pro
       run = await runAgent(
         { ...coderAgent, name: `${coderAgent.name} · AST Repair` },
         prompt('solution-coder'),
-        { mode: 'implementation', repository: repo.sourceCommit, repositoryLanguage: repo.language, moduleSystem: conventions.moduleSystem, testRunner: conventions.testRunner, installedDependencies: conventions.installedDependencies, fileList, repairFeedback: syntaxFeedback, repairDirective: 'REPAIR MODE: Rewrite the complete affected implementation and test bundle and return complete files.', priorBundle: repairBundle, specification: spec, existingFiles },
+        { mode: 'implementation', repository: repo.sourceCommit, repositoryLanguage: repo.language, moduleSystem: conventions.moduleSystem, testRunner: conventions.testRunner, installedDependencies: conventions.installedDependencies, dependencyGraph: staticProfile.dependencyGraph, testConventions: staticProfile.testConventions, fileList, repairFeedback: syntaxFeedback, repairDirective: 'REPAIR MODE: Rewrite the complete affected implementation and test bundle and return complete files.', priorBundle: repairBundle, specification: spec, existingFiles },
         () => ({ patches: [{ taskId: task.id, files: task.sourceFiles || [], status: 'GENERATED' }] }),
         llmConfig,
         progress,
@@ -693,6 +761,7 @@ async function runBuildPipeline(repo, tasks, specifications, llmConfig = {}, pro
     const existingFiles = readSourceContext(repo, [task]);
     const taskFeedback = compactRepairFeedback(task.repairFeedback || repairFeedback || '');
     const repairBundle = taskFeedback ? readRepairBundle(repo, task) : null;
+    const repositoryContext = taskFeedback ? staticProfile.apiContext : undefined;
     const collectionSetupFailure = taskFeedback && /ERROR collecting|at setup of|during collection|fixture/i.test(taskFeedback);
     const repairDirective = taskFeedback
       ? collectionSetupFailure
@@ -710,7 +779,7 @@ async function runBuildPipeline(repo, tasks, specifications, llmConfig = {}, pro
     let run = await runAgent(
       testerAgent,
       prompt('test-designer'),
-      { mode: 'test-design', repository: repo.sourceCommit, repositoryLanguage: repo.language, moduleSystem: conventions.moduleSystem, testRunner: conventions.testRunner, installedDependencies: conventions.installedDependencies, dependencyGraph: staticProfile.dependencyGraph, testConventions: staticProfile.testConventions, manifest: taskFeedback ? { ecosystem: staticProfile.manifest?.ecosystem, packageName: staticProfile.manifest?.packageName, importRoot: staticProfile.manifest?.importRoot, testRunner: staticProfile.manifest?.testRunner } : staticProfile.manifest, fileList: taskFeedback ? [] : fileList, repairFeedback: taskFeedback, repairDirective, priorBundle: repairBundle, specification: spec, referenceImplementation, existingFiles: taskFeedback ? [] : existingFiles },
+      { mode: 'test-design', repository: repo.sourceCommit, repositoryLanguage: repo.language, moduleSystem: conventions.moduleSystem, testRunner: conventions.testRunner, installedDependencies: conventions.installedDependencies, dependencyGraph: staticProfile.dependencyGraph, repositoryContext, testConventions: staticProfile.testConventions, manifest: taskFeedback ? { ecosystem: staticProfile.manifest?.ecosystem, packageName: staticProfile.manifest?.packageName, importRoot: staticProfile.manifest?.importRoot, testRunner: staticProfile.manifest?.testRunner } : staticProfile.manifest, fileList: taskFeedback ? [] : fileList, repairFeedback: taskFeedback, repairDirective, priorBundle: repairBundle, specification: spec, referenceImplementation, existingFiles: taskFeedback ? [] : existingFiles },
       () => ({ suites: [{ taskId: task.id, checks: task.checks || [], status: 'GENERATED' }] }),
       llmConfig,
       progress,
@@ -735,13 +804,104 @@ async function runBuildPipeline(repo, tasks, specifications, llmConfig = {}, pro
     testingRuns.push(run);
     testingFiles.push(...checked.files);
     testingSuites.push({ taskId: task.id, output: run.output, files: checked.files });
-    await onTaskOutput({
+    let testHandoff = await onTaskOutput({
       phase: 'TESTING',
       task,
       output: run.output,
       files: checked.files,
       errors: checked.errors || []
     });
+    if (testHandoff?.preflight?.kind === 'TEST_EXECUTION_OR_ASSERTION' && provider(llmConfig) !== 'local-contract') {
+      const behaviorFeedback = compactRepairFeedback([
+        'TEST EXECUTION/ASSERTION FAILED AFTER TEST FILE COLLECTED SUCCESSFULLY.',
+        'Repair the implementation, not the test file. Preserve the frozen specification and existing test file.',
+        testHandoff.preflight.command,
+        testHandoff.preflight.error
+      ].join('\n'));
+      progress({ stage: 'CODING', agentId: 'solution-coder', agentName: `${coderAgent.name} · Behavior Repair`, status: 'RUNNING', message: `${label} · behavior failure routed to Solution Coder` });
+      let behaviorRun = await runAgent(
+        { ...coderAgent, name: `${coderAgent.name} · Behavior Repair` },
+        prompt('solution-coder'),
+        { mode: 'implementation', repository: repo.sourceCommit, repositoryLanguage: repo.language, moduleSystem: conventions.moduleSystem, testRunner: conventions.testRunner, installedDependencies: conventions.installedDependencies, dependencyGraph: staticProfile.dependencyGraph, testConventions: staticProfile.testConventions, repositoryContext: staticProfile.apiContext, manifest: staticProfile.manifest, fileList, repairFeedback: behaviorFeedback, repairDirective: 'REPAIR MODE: The test collected and ran, but an assertion or behavior failed. Fix the implementation only. Return complete implementation files, never a test-file replacement.', priorBundle: readRepairBundle(repo, task), specification: spec, existingFiles },
+        () => ({ patches: [{ taskId: task.id, files: task.sourceFiles || [], status: 'GENERATED' }] }),
+        llmConfig,
+        progress,
+        signal
+      );
+      let behaviorChecked = validateAndHealFiles(collectFiles(behaviorRun.output));
+      const behaviorImplementationFiles = behaviorChecked.files.filter(file => !isTestFilePath(file.path));
+      if (!behaviorImplementationFiles.length && provider(llmConfig) !== 'local-contract') {
+        progress({ stage: 'CODING', agentId: 'solution-coder', agentName: `${coderAgent.name} · Behavior Repair Retry`, status: 'RUNNING', message: `${label} · coder returned no implementation file; requesting implementation-only replacement` });
+        behaviorRun = await runAgent(
+          { ...coderAgent, name: `${coderAgent.name} · Behavior Repair Retry` },
+          prompt('solution-coder'),
+          { mode: 'implementation', repository: repo.sourceCommit, repositoryLanguage: repo.language, moduleSystem: conventions.moduleSystem, testRunner: conventions.testRunner, installedDependencies: conventions.installedDependencies, dependencyGraph: staticProfile.dependencyGraph, testConventions: staticProfile.testConventions, repositoryContext: staticProfile.apiContext, manifest: staticProfile.manifest, fileList: task.sourceFiles || fileList, repairFeedback: `${behaviorFeedback}\nThe previous coder response contained no implementation file. It returned a test file, which is rejected.`, repairDirective: `REPAIR MODE: Return implementation files ONLY. Modify only these implementation paths: ${(task.sourceFiles || []).join(', ') || '(the target implementation path from the specification)'}. Do not return any tests, test fixtures, or test paths. The existing test file is preserved and will be run after your implementation is materialized.`, priorBundle: readRepairBundle(repo, task), specification: spec, existingFiles },
+          () => ({ patches: [{ taskId: task.id, files: task.sourceFiles || [], status: 'GENERATED' }] }),
+          llmConfig,
+          progress,
+          signal
+        );
+        behaviorChecked = validateAndHealFiles(collectFiles(behaviorRun.output));
+      }
+      if (behaviorChecked.files.length) behaviorRun.output = { ...(behaviorRun.output || {}), files: behaviorChecked.files };
+      codingRuns.push(behaviorRun);
+      codingFiles.push(...behaviorChecked.files);
+      codingPatches.push({ taskId: task.id, output: behaviorRun.output, files: behaviorChecked.files });
+      await onTaskOutput({ phase: 'CODING', task, output: behaviorRun.output, files: behaviorChecked.files, errors: behaviorChecked.errors || [] });
+      await onTaskCompile({ task, phase: 'CODING', files: behaviorChecked.files, output: behaviorRun.output });
+      progress({ stage: 'CODING', agentId: 'solution-coder', agentName: `${coderAgent.name} · Behavior Repair`, status: 'COMPLETED', message: `${label} · implementation behavior repair materialized ${behaviorChecked.files.length} file(s); preserving existing tests` });
+      testHandoff = { preflight: { ok: true, repairedBy: 'solution-coder', kind: 'TEST_EXECUTION_OR_ASSERTION' } };
+    }
+    if (testHandoff?.preflight && !testHandoff.preflight.ok && testHandoff.preflight.kind === 'TEST_COLLECTION_OR_SETUP' && provider(llmConfig) !== 'local-contract') {
+      const preflightFeedback = compactRepairFeedback([
+        'PRE-FLIGHT TEST COLLECTION FAILED before validation.',
+        testHandoff.preflight.command,
+        testHandoff.preflight.error,
+        'Rewrite the complete test file so it imports, collects, constructs fixtures, and exercises the real repository API.'
+      ].join('\n'));
+      progress({ stage: 'TESTING', agentId: 'test-designer', agentName: `${testerAgent.name} · Preflight Repair`, status: 'RUNNING', message: `Test collection preflight failed for ${label}; requesting a complete replacement` });
+      run = await runAgent(
+        { ...testerAgent, name: `${testerAgent.name} · Preflight Repair` },
+        prompt('test-designer'),
+        { mode: 'test-design', repository: repo.sourceCommit, repositoryLanguage: repo.language, moduleSystem: conventions.moduleSystem, testRunner: conventions.testRunner, installedDependencies: conventions.installedDependencies, dependencyGraph: staticProfile.dependencyGraph, testConventions: staticProfile.testConventions, manifest: staticProfile.manifest, fileList, repairFeedback: preflightFeedback, repairDirective: 'REPAIR MODE: TEST PREFLIGHT FAILED. Rewrite the complete test file from scratch. Do not preserve the failing fixture, constructor, decorator, import, or invocation. Return the full replacement file only, and ensure it passes test collection before exercising the specification.', priorBundle: readRepairBundle(repo, task), specification: spec, referenceImplementation, existingFiles },
+        () => ({ suites: [{ taskId: task.id, checks: task.checks || [], status: 'GENERATED' }] }),
+        llmConfig,
+        progress,
+        signal
+      );
+      checked = validateAndHealFiles(collectFiles(run.output));
+      if (checked.files.length) run.output = { ...(run.output || {}), files: checked.files };
+      testingRuns.push(run);
+      testingFiles.push(...checked.files);
+      testingSuites.push({ taskId: task.id, output: run.output, files: checked.files });
+      testHandoff = await onTaskOutput({ phase: 'TESTING', task, output: run.output, files: checked.files, errors: checked.errors || [] });
+      if (testHandoff?.preflight && !testHandoff.preflight.ok) {
+        // A generated test can be invalid for one task without preventing the
+        // remaining approved tasks from receiving code and tests. Preserve the
+        // failure as task-scoped evidence and continue the canonical task loop;
+        // validation will mark this task repair-pending afterward.
+        const preflightFailure = `TEST_PREFLIGHT_FAILED for ${task.id}: ${testHandoff.preflight.error}`;
+        progress({
+          stage: 'TESTING',
+          agentId: 'test-designer',
+          agentName: `${testerAgent.name} · Preflight Repair`,
+          status: 'FAILED',
+          message: `${label} · preflight repair exhausted; continuing with remaining tasks`
+        });
+        const latestSuite = testingSuites.find(suite => suite.taskId === task.id);
+        if (latestSuite) {
+          latestSuite.preflight = { ...testHandoff.preflight, ok: false };
+          latestSuite.error = preflightFailure;
+        }
+        await onTaskOutput({
+          phase: 'TESTING',
+          task,
+          output: { ...(run.output || {}), preflight: { ...testHandoff.preflight, ok: false }, error: preflightFailure },
+          files: checked.files,
+          errors: [preflightFailure]
+        });
+      }
+    }
     }
   }
 

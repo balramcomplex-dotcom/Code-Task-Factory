@@ -17,7 +17,7 @@ const COPY_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" st
 const CHECK_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>';
 function renderModalRunId(run) {
   if (!run?.id) return '';
-  return `<span class="modal-run-id"><span>RUN ID</span><code>${escapeHtml(run.id)}</code><button type="button" class="btn-copy-mini" data-copy-run-id="${escapeHtml(run.id)}" title="Copy Run ID" aria-label="Copy Run ID">${COPY_SVG}</button></span>`;
+  return `<span class="modal-run-id" title="Unique identifier for this factory execution"><span>FACTORY RUN ID</span><code>${escapeHtml(run.id)}</code><button type="button" class="btn-copy-mini" data-copy-run-id="${escapeHtml(run.id)}" title="Copy factory run ID" aria-label="Copy factory run ID">${COPY_SVG}</button></span>`;
 }
 const SOUND_ON_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path></svg>';
 const SOUND_OFF_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><line x1="22" y1="9" x2="16" y2="15"></line><line x1="16" y1="9" x2="22" y2="15"></line></svg>';
@@ -172,8 +172,10 @@ const state = {
   selectedGateCell: null,
   selectedImplFile: null,
   selectedTestFile: null,
+  fileViewer: null,
   fileContentCache: new Map(),
   artifactsCache: new Map(),
+  recoveryLlm: null,
   providerStatus: null,
   busyAction: false,
   intakeForm: {
@@ -188,6 +190,7 @@ const state = {
     numPredict: 3072,
     apiKey: '',
     targetAccepted: 5,
+    difficultyMode: 'mixed',
     track: 'local'
   },
   eventSource: null,
@@ -481,7 +484,7 @@ function renderIntake(run) {
           <div class="policy-pills">
             <span class="pill">Target: ${run.targetAccepted || 5} tasks</span>
             <span class="pill">Budget: ${run.candidateBudget || 15} candidates</span>
-            <span class="pill">Max repairs: ${run.maxRepairAttempts ?? 2}</span>
+            <span class="pill">Max repairs: ${run.maxRepairAttempts ?? 5}</span>
             <span class="pill">Mode: ${run.executionMode === 'auto_pilot' ? 'Auto-Pilot' : 'Step-by-Step'}</span>
             <span class="pill">LLM: ${escapeHtml(run.llm?.provider || 'local-contract')} (${escapeHtml(run.llm?.model || 'default')})</span>
           </div>
@@ -561,11 +564,18 @@ function renderIntake(run) {
           <input id="inTargetAccepted" type="number" min="1" max="100" step="1" value="${Number(f.targetAccepted) || 5}" aria-describedby="inTargetAcceptedHelp" ${f.track === 'track1' ? 'disabled' : ''}>
           <small id="inTargetAcceptedHelp">${f.track === 'track1' ? 'Track 1 fixes the output to five selected tasks.' : 'Default: 5. Choose how many approved tasks the factory should build.'}</small>
         </div>
+        <div class="field">
+          <label>Proposal difficulty</label>
+          <div class="difficulty-choice-row" role="radiogroup" aria-label="Proposal difficulty">
+            ${[['mixed','Mixed','Use the factory policy distribution'],['easy','All easy','Generate only easy proposals'],['medium','All medium','Generate only medium proposals'],['hard','All hard','Generate only hard proposals']].map(([value,label,hint]) => `<label class="difficulty-choice ${f.difficultyMode === value ? 'selected' : ''}" title="${hint}"><input type="radio" name="difficultyMode" value="${value}" data-difficulty-mode ${f.difficultyMode === value ? 'checked' : ''}><span>${label}</span></label>`).join('')}
+          </div>
+          <small>Choose one difficulty for a uniform task set, or keep the policy mix.</small>
+        </div>
         <div class="policy-pills">
           <span class="pill">${escapeHtml(readyText)}</span>
-          <span class="pill easy">2 Easy</span>
-          <span class="pill medium">2 Medium</span>
-          <span class="pill hard">1 Hard</span>
+          ${f.difficultyMode === 'mixed'
+            ? '<span class="pill easy">2 Easy</span><span class="pill medium">2 Medium</span><span class="pill hard">1 Hard</span>'
+            : `<span class="pill ${escapeHtml(f.difficultyMode)}">All ${escapeHtml(f.difficultyMode)}</span>`}
           <span class="pill">6-Gate Strict Validation</span>
         </div>
       </section>
@@ -790,6 +800,45 @@ async function fetchWorkspaceFile(runId, filePath) {
   }
 }
 
+function renderFileViewer() {
+  const root = $('#fileViewerModalRoot');
+  const viewer = state.fileViewer;
+  if (!root || !viewer) {
+    if (root) root.innerHTML = '';
+    return;
+  }
+  root.innerHTML = `<div class="file-viewer-modal" role="dialog" aria-modal="true" aria-label="Generated file viewer">
+    <div class="file-viewer-backdrop" id="closeFileViewer"></div>
+    <section class="file-viewer-card">
+      <header class="file-viewer-head">
+        <div><span class="card-kicker">${viewer.pane === 'impl' ? 'SOLUTION CODER' : 'TEST DESIGNER'} · GENERATED FILE</span><h2>${escapeHtml(viewer.path)}</h2></div>
+        <button type="button" class="icon-btn" id="closeFileViewerBtn" aria-label="Close file viewer">×</button>
+      </header>
+      ${renderCodeEditor(viewer.content ?? 'Loading file…', { lang: langForFile(viewer.path, 'js'), label: viewer.path })}
+    </section>
+  </div>`;
+  $('#closeFileViewer')?.addEventListener('click', () => { state.fileViewer = null; renderFileViewer(); });
+  $('#closeFileViewerBtn')?.addEventListener('click', () => { state.fileViewer = null; renderFileViewer(); });
+}
+
+async function openBuildFile(pane, filePath) {
+  if (!state.run || !filePath) return;
+  const selected = (state.run.tasks || []).find(t => t.id === state.selectedTaskId) || state.run.tasks?.[0];
+  const artifacts = state.artifactsCache.get(state.run.id) || [];
+  const taskArts = artifacts.filter(a => a.taskId === selected?.id);
+  const art = pane === 'impl'
+    ? taskArts.find(a => a.kind === 'reference-patch' || a.kind === 'reference-solution')
+    : taskArts.find(a => a.kind === 'test-suite');
+  let content = extractFileContentFromArtifact(art, filePath);
+  state.fileViewer = { pane, path: filePath, content: content ?? null };
+  renderFileViewer();
+  if (content === null) {
+    content = await fetchWorkspaceFile(state.run.id, filePath);
+    state.fileViewer = { pane, path: filePath, content: content || '' };
+    renderFileViewer();
+  }
+}
+
 function renderBuild(run) {
   const tasks = run.tasks || [];
   const selected = tasks.find(t => t.id === state.selectedTaskId) || tasks[0];
@@ -805,42 +854,6 @@ function renderBuild(run) {
   const implFiles = [...new Set(selected?.implementationFiles || [])];
   const testFiles = [...new Set(selected?.testFiles || [])];
 
-  const activeImplFile = implFiles.includes(state.selectedImplFile) ? state.selectedImplFile : (implFiles[0] || null);
-  const activeTestFile = testFiles.includes(state.selectedTestFile) ? state.selectedTestFile : (testFiles[0] || null);
-
-  let implCode = patchArt?.content || 'Reference patch will appear here once Build completes.';
-  let implLabel = patchArt?.kind === 'reference-patch' ? 'diff' : 'js';
-  let implLang = patchArt?.kind === 'reference-patch' ? 'diff' : 'js';
-  if (activeImplFile) {
-    const fromArt = extractFileContentFromArtifact(patchArt, activeImplFile);
-    const cached = state.fileContentCache.get(`${run.id}:${activeImplFile}`);
-    if (fromArt !== null) {
-      implCode = fromArt;
-      implLabel = activeImplFile;
-      implLang = langForFile(activeImplFile, 'js');
-    } else if (cached !== undefined) {
-      implCode = cached;
-      implLabel = activeImplFile;
-      implLang = langForFile(activeImplFile, 'js');
-    }
-  }
-
-  let testCode = testArt?.content || 'Independent test suite will appear here once Build completes.';
-  let testLabel = 'js';
-  let testLang = 'js';
-  if (activeTestFile) {
-    const fromArt = extractFileContentFromArtifact(testArt, activeTestFile);
-    const cached = state.fileContentCache.get(`${run.id}:${activeTestFile}`);
-    if (fromArt !== null) {
-      testCode = fromArt;
-      testLabel = activeTestFile;
-      testLang = langForFile(activeTestFile, 'js');
-    } else if (cached !== undefined) {
-      testCode = cached;
-      testLabel = activeTestFile;
-      testLang = langForFile(activeTestFile, 'js');
-    }
-  }
 
   return `
     <div class="stage-header">
@@ -883,10 +896,10 @@ function renderBuild(run) {
             </div>
           </div>
           <div class="isolation-body">
-            <div class="file-chip-tray">
-              ${implFiles.map(f => `<button type="button" class="pill file-chip${activeImplFile === f ? ' active' : ''}" data-build-pane="impl" data-file-path="${escapeHtml(f)}">${escapeHtml(f)}</button>`).join('') || '<span class="pill">Pending build</span>'}
+            <div class="file-chip-tray generated-file-list">
+              ${implFiles.map(f => `<button type="button" class="pill file-chip" data-build-pane="impl" data-file-path="${escapeHtml(f)}">${escapeHtml(f)}</button>`).join('') || '<span class="pill">Pending build</span>'}
             </div>
-            ${renderCodeEditor(implCode, { lang: implLang, label: implLabel })}
+            <small class="file-list-hint">Click a generated file to inspect its content.</small>
           </div>
         </section>
 
@@ -898,10 +911,10 @@ function renderBuild(run) {
             </div>
           </div>
           <div class="isolation-body">
-            <div class="file-chip-tray">
-              ${testFiles.map(f => `<button type="button" class="pill file-chip${activeTestFile === f ? ' active' : ''}" data-build-pane="test" data-file-path="${escapeHtml(f)}">${escapeHtml(f)}</button>`).join('') || '<span class="pill">Pending tests</span>'}
+            <div class="file-chip-tray generated-file-list">
+              ${testFiles.map(f => `<button type="button" class="pill file-chip" data-build-pane="test" data-file-path="${escapeHtml(f)}">${escapeHtml(f)}</button>`).join('') || '<span class="pill">Pending tests</span>'}
             </div>
-            ${renderCodeEditor(testCode, { lang: testLang, label: testLabel })}
+            <small class="file-list-hint">Test files remain separate from implementation files.</small>
           </div>
         </section>
       </div>
@@ -913,12 +926,27 @@ function renderValidate(run) {
   const tasks = run.tasks || [];
   const isRunning = run.machine?.isRunning && run.machine?.currentStation === 'VALIDATE';
 
+  // Validation is attempt-scoped.  A targeted repair must not make untouched
+  // tasks look like they are currently testing because their build status is
+  // still present on the task record.
+  const attemptFor = task => run.validationAttempt?.tasks?.[task.id] || null;
+  const checksFor = task => attemptFor(task)?.checks || task.validation?.checks || [];
+  const gateStatusFor = (task, gateId) => {
+    const attempt = attemptFor(task);
+    if (attempt?.status === 'NOT_RUN') return 'NOT RUN';
+    return checksFor(task).find(check => check.checkName === gateId)?.status
+      || task.validation?.[gateId]
+      || (attempt ? 'PENDING' : 'PENDING');
+  };
+  const attemptStatusFor = task => attemptFor(task)?.status || task.status || 'PENDING';
+
   if (!state.selectedGateCell && tasks.length) {
     state.selectedGateCell = { taskId: tasks[0].id, checkName: GATES[0].id };
   }
   const activeTask = tasks.find(t => t.id === state.selectedGateCell?.taskId) || tasks[0];
-  const activeCheck = (activeTask?.validation?.checks || []).find(c => c.checkName === state.selectedGateCell?.checkName);
+  const activeCheck = checksFor(activeTask || {}).find(c => c.checkName === state.selectedGateCell?.checkName);
   const gateMeta = GATES.find(g => g.id === state.selectedGateCell?.checkName) || GATES[0];
+  const canRepairTask = activeTask && activeTask.status === 'REPAIR_PENDING' && (activeTask.retryAttempt || 0) < (run.maxRepairAttempts ?? 5);
 
   return `
     <div class="stage-header">
@@ -949,12 +977,12 @@ function renderValidate(run) {
               <div style="font-weight:600;margin-top:2px;">${escapeHtml(t.title)}</div>
             </td>
             ${GATES.map(g => {
-              const status = t.validation?.[g.id] || 'PENDING';
+              const status = gateStatusFor(t, g.id);
               const isSelected = state.selectedGateCell?.taskId === t.id && state.selectedGateCell?.checkName === g.id;
-              const cls = `gate-cell-btn ${status === 'PASS' ? 'pass' : status === 'FAIL' ? 'fail' : ''}${isSelected ? ' selected' : ''}`;
-              return `<td><button type="button" class="${cls}" data-gate-task="${escapeHtml(t.id)}" data-gate-name="${g.id}">${status === 'PASS' ? '✓' : status === 'FAIL' ? '✕' : '○'} ${escapeHtml(status)}</button></td>`;
+              const cls = `gate-cell-btn ${status === 'PASS' ? 'pass' : status === 'FAIL' ? 'fail' : status === 'NOT RUN' ? 'not-run' : ''}${isSelected ? ' selected' : ''}`;
+              return `<td><button type="button" class="${cls}" data-gate-task="${escapeHtml(t.id)}" data-gate-name="${g.id}">${status === 'PASS' ? '✓' : status === 'FAIL' ? '✕' : status === 'NOT RUN' ? '–' : '○'} ${escapeHtml(status)}</button></td>`;
             }).join('')}
-            <td><span class="pill ${t.status === 'ACCEPTED' ? 'pass' : t.status === 'REPAIR_PENDING' || t.status === 'REJECTED' ? 'fail' : ''}">${escapeHtml(t.status)}</span></td>
+            <td><span class="pill ${attemptStatusFor(t) === 'ACCEPTED' ? 'pass' : attemptStatusFor(t) === 'REPAIR_PENDING' || attemptStatusFor(t) === 'REJECTED' ? 'fail' : ''}">${escapeHtml(attemptStatusFor(t))}</span></td>
           </tr>`).join('')}
         </tbody>
       </table>
@@ -971,6 +999,7 @@ function renderValidate(run) {
           <span class="pill ${activeCheck?.status === 'PASS' ? 'pass' : activeCheck?.status === 'FAIL' ? 'fail' : ''}">
             ${escapeHtml(activeCheck?.status || 'PENDING')} · exit ${activeCheck?.exitCode ?? '—'} · ${activeCheck?.durationMs ?? 0}ms
           </span>
+          ${activeCheck?.status === 'FAIL' && canRepairTask ? `<button type="button" class="btn btn-coral btn-sm" id="repairEvidenceTaskBtn">Repair ${escapeHtml(activeTask.displayId || activeTask.id)}</button>` : ''}
           <span class="evidence-chevron" aria-hidden="true">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
           </span>
@@ -981,6 +1010,12 @@ function renderValidate(run) {
         : 'Run Station 05 to capture deterministic execution logs for this gate.', { lang: 'js', label: gateMeta.id })}
     </details>
   `;
+}
+
+function renderDockerCleanupButton(run) {
+  if (run.machine?.isRunning || run.status === 'RUNNING') return '';
+  if (run.dockerCleanup?.status === 'COMPLETED') return '<span class="pill pass">Docker cleaned</span>';
+  return '<button type="button" class="btn btn-subtle" id="cleanupDockerBtn">Clean run Docker</button>';
 }
 
 function renderPackage(run) {
@@ -994,7 +1029,10 @@ function renderPackage(run) {
         <h1>Reproducible Task Package &amp; Checksums</h1>
         <p>Per-task Harbor manifests, reference patches, independent tests, and SHA-256 verification digests.</p>
       </div>
-      ${pkg?.path ? `<button type="button" class="btn btn-subtle" id="openPkgBtn">Open Package Folder ↗</button>` : ''}
+      <div style="display:flex;gap:8px;align-items:center;">
+        ${pkg?.path ? `<button type="button" class="btn btn-subtle" id="openPkgBtn">Open Package Folder ↗</button>` : ''}
+        ${renderDockerCleanupButton(run)}
+      </div>
     </div>
 
     ${isRunning ? '<div class="card"><span class="spinner-inline"></span> Building Harbor package &amp; SHA-256 checksums…</div>' : ''}
@@ -1204,6 +1242,7 @@ function renderExport(run) {
       </div>
       <div style="display:flex;gap:10px;">
         ${run.package?.path ? '<button type="button" class="btn btn-subtle" id="openPkgBtn">Open Package Folder ↗</button>' : ''}
+        ${renderDockerCleanupButton(run)}
         <button type="button" class="btn btn-primary" id="startFreshRunBtn">+ Start New Factory Run</button>
       </div>
     </div>
@@ -1401,6 +1440,10 @@ function renderAlertModal() {
   }
 
   const diagKey = `${run.id}:${blocker.id}`;
+  const recoveryLlm = state.recoveryLlm?.runId === run.id
+    ? state.recoveryLlm
+    : { runId: run.id, ...(run.llm || {}) };
+  state.recoveryLlm = recoveryLlm;
   const isDiagnosing = diagnosingAlertIds.has(diagKey);
   const diag = blocker.diagnosis || null;
   if (!diag && !isDiagnosing && !attemptedDiagnoseIds.has(diagKey)) {
@@ -1410,6 +1453,7 @@ function renderAlertModal() {
   const stationLabels = { INTAKE: '01 Intake', DISCOVERY: '02 Discovery', SPECIFY: '03 Specify', BUILD: '04 Build', VALIDATE: '05 Validate', PACKAGE: '06 Package', EXPORT: '07 Export' };
   const actionLabels = {
     TRIGGER_REPAIR: { label: 'Repair failed tasks', cls: 'btn-coral' },
+    TRIGGER_TASK_REPAIR: { label: 'Repair failed task', cls: 'btn-coral' },
     RETRY_STAGE: { label: `Retry ${stationLabels[blocker.station] || blocker.station}`, cls: 'btn-primary' },
     RESTART_FROM_SPECIFY: { label: 'Restart 03 Specify', cls: 'btn-subtle' },
     RESTART_FROM_BUILD: { label: 'Restart 04 Build', cls: 'btn-subtle' },
@@ -1417,7 +1461,17 @@ function renderAlertModal() {
     DISMISS_ALERT: { label: 'Dismiss & Inspect Station', cls: 'btn-subtle' }
   };
   const blockerActions = [...new Set(blocker.allowedActions || [])];
-  const repairTasks = (run.tasks || []).filter(task => task.status === 'REPAIR_PENDING');
+  // A task-specific blocker must never offer the first unrelated pending task.
+  // Older BUILD blockers may lack blocker.taskId, so recover it from the
+  // diagnostic/title text (for example: "TEST_PREFLIGHT_FAILED for TASK-003").
+  const blockerTaskId = blocker.taskId
+    || `${blocker.title || ''} ${blocker.cause || ''} ${blocker.logs || ''}`.match(/TASK-\d+/i)?.[0];
+  const normalizedBlockerTaskId = String(blockerTaskId || '').toUpperCase();
+  const blockerTask = (run.tasks || []).find(task => [task.id, task.displayId]
+    .filter(Boolean)
+    .some(id => String(id).toUpperCase() === normalizedBlockerTaskId));
+  const repairTasks = (run.tasks || []).filter(task => task.status === 'REPAIR_PENDING'
+    && (!normalizedBlockerTaskId || task === blockerTask));
 
   const sevClass = `severity-${String(blocker.severity || 'BLOCKED').toLowerCase()}`;
   const advisorHtml = !isDiagnosing && diag
@@ -1458,6 +1512,17 @@ function renderAlertModal() {
             <button type="button" class="icon-btn" data-recover="DISMISS_ALERT" title="Close popup" aria-label="Close popup">×</button>
           </div>
         </div>
+        <div class="recovery-engine" aria-label="Recovery model selection">
+          <span class="recovery-engine-label">RECOVERY ENGINE</span>
+          <select id="recoveryProvider" title="Provider">
+            <option value="local-contract" ${recoveryLlm.provider === 'local-contract' ? 'selected' : ''}>Local Contract</option>
+            <option value="ollama" ${recoveryLlm.provider === 'ollama' ? 'selected' : ''}>Ollama</option>
+            <option value="gemini" ${recoveryLlm.provider === 'gemini' ? 'selected' : ''}>Gemini</option>
+          </select>
+          <input id="recoveryModel" value="${escapeHtml(recoveryLlm.model || '')}" placeholder="model name" title="Model">
+          ${recoveryLlm.provider === 'gemini' ? `<input id="recoveryApiKey" type="password" value="${escapeHtml(state.sessionApiKey || '')}" placeholder="Gemini API key" title="Gemini API key">` : ''}
+          <span class="recovery-engine-help">Used for retry, repair, and restart</span>
+        </div>
         <div class="alert-split">
           <div class="alert-left">
             <h2 id="alertModalTitle">${escapeHtml(blocker.title)}</h2>
@@ -1488,21 +1553,17 @@ function renderAlertModal() {
               <button type="button" class="btn btn-subtle btn-sm" id="rediagnoseBtn" ${isDiagnosing ? 'disabled' : ''}>${isDiagnosing ? '<span class="spinner-inline"></span> Analyzing…' : 'Re-analyze'}</button>
             </div>
             ${advisorHtml}
-            ${repairTasks.length ? `
-              <div class="task-repair-actions">
-                <span class="card-kicker">TASK-SCOPED REPAIR</span>
-                <span class="task-repair-help">Repair only the failed task and preserve accepted tasks.</span>
-                <div class="task-repair-buttons">
-                  ${repairTasks.map(task => `<button type="button" class="btn btn-coral btn-sm" data-recover="TRIGGER_TASK_REPAIR" data-task-id="${escapeHtml(task.id)}">Repair ${escapeHtml(task.displayId || task.id)}</button>`).join('')}
-                </div>
-              </div>
-            ` : ''}
           </aside>
         </div>
         <div class="alert-actions">
           ${blockerActions.filter(act => act !== 'DISMISS_ALERT').map(act => {
+            if (act === 'TRIGGER_TASK_REPAIR' && !blockerTaskId) return '';
             const meta = actionLabels[act] || { label: act, cls: 'btn-subtle' };
-            return `<button type="button" class="btn ${meta.cls}" data-recover="${escapeHtml(act)}">${escapeHtml(meta.label)}</button>`;
+            const taskRepairId = act === 'TRIGGER_TASK_REPAIR' ? blockerTaskId : '';
+            const taskRepairLabel = act === 'TRIGGER_TASK_REPAIR' && (blockerTask || blockerTaskId)
+              ? `Repair ${blockerTask?.displayId || blockerTask?.id || blockerTaskId}`
+              : meta.label;
+            return `<button type="button" class="btn ${meta.cls}" data-recover="${escapeHtml(act)}"${taskRepairId ? ` data-task-id="${escapeHtml(taskRepairId)}"` : ''}>${escapeHtml(taskRepairLabel)}</button>`;
           }).join('')}
           <button type="button" class="btn btn-coral" id="restartBlockedRunBtn">↻ Restart run</button>
           <button type="button" class="btn btn-subtle" data-recover="DISMISS_ALERT" style="margin-left:auto;">Cancel</button>
@@ -1513,6 +1574,19 @@ function renderAlertModal() {
 
   root.querySelectorAll('[data-recover]').forEach(btn => {
     btn.onclick = () => handleRecover(btn.dataset.recover, btn.dataset.taskId ? { taskId: btn.dataset.taskId } : {});
+  });
+  root.querySelector('#recoveryProvider')?.addEventListener('change', event => {
+    const provider = event.target.value;
+    const defaults = { 'local-contract': 'local-deterministic', ollama: 'qwen2.5-coder:7b', gemini: 'gemini-2.5-flash' };
+    state.recoveryLlm = { ...state.recoveryLlm, provider, model: defaults[provider] || state.recoveryLlm.model };
+    renderAlertModal();
+  });
+  root.querySelector('#recoveryModel')?.addEventListener('input', event => {
+    state.recoveryLlm = { ...state.recoveryLlm, model: event.target.value };
+  });
+  root.querySelector('#recoveryApiKey')?.addEventListener('input', event => {
+    state.sessionApiKey = event.target.value;
+    state.recoveryLlm = { ...state.recoveryLlm, apiKey: event.target.value };
   });
   root.querySelector('#restartBlockedRunBtn')?.addEventListener('click', () => {
     handleRecover('RESTART_FROM_STAGE', { station: blocker.station || 'BUILD' });
@@ -1704,6 +1778,7 @@ function renderAll() {
   renderTelemetryDrawer();
   renderAlertModal();
   renderProgressModal();
+  renderFileViewer();
 }
 
 // ============================================================================
@@ -1765,6 +1840,12 @@ function bindStageEvents() {
     state.intakeForm.targetAccepted = value;
     e.target.value = value;
   });
+  document.querySelectorAll('[data-difficulty-mode]').forEach(input => {
+    input.addEventListener('change', e => {
+      state.intakeForm.difficultyMode = e.target.value;
+      renderStageCanvas();
+    });
+  });
 
   // Station 02 proposal decisions
   document.querySelectorAll('[data-prop-id]').forEach(btn => {
@@ -1811,19 +1892,7 @@ function bindStageEvents() {
       soundEngine.click();
       const pane = btn.dataset.buildPane;
       const filePath = btn.dataset.filePath;
-      if (pane === 'impl') state.selectedImplFile = filePath;
-      else state.selectedTestFile = filePath;
-      renderStageCanvas();
-      // If not already in artifact JSON or cache, fetch from run workspace
-      const artifacts = state.artifactsCache.get(state.run.id) || [];
-      const selected = (state.run.tasks || []).find(t => t.id === state.selectedTaskId) || state.run.tasks?.[0];
-      const taskArts = artifacts.filter(a => a.taskId === selected?.id);
-      const art = pane === 'impl'
-        ? taskArts.find(a => a.kind === 'reference-patch' || a.kind === 'reference-solution')
-        : taskArts.find(a => a.kind === 'test-suite');
-      if (extractFileContentFromArtifact(art, filePath) === null) {
-        fetchWorkspaceFile(state.run.id, filePath);
-      }
+      openBuildFile(pane, filePath);
     };
   });
 
@@ -1838,11 +1907,33 @@ function bindStageEvents() {
   document.querySelector('.evidence-accordion')?.addEventListener('toggle', e => {
     state.evidenceOpen = e.currentTarget.open;
   });
+  document.querySelector('#repairEvidenceTaskBtn')?.addEventListener('click', event => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!state.selectedGateCell?.taskId) return;
+    handleRecover('TRIGGER_TASK_REPAIR', { taskId: state.selectedGateCell.taskId });
+  });
 
   // Station 06/07 actions
   $('#openPkgBtn')?.addEventListener('click', async () => {
     if (!state.run) return;
     await api(`/api/v1/factory-runs/${encodeURIComponent(state.run.id)}/open-package`, { method: 'POST' });
+  });
+  $('#cleanupDockerBtn')?.addEventListener('click', async () => {
+    if (!state.run) return;
+    const confirmed = window.confirm(`Remove only Docker images created for ${state.run.id}? Containers use --rm; unrelated images, volumes, and build cache remain.`);
+    if (!confirmed) return;
+    const btn = $('#cleanupDockerBtn');
+    if (btn) { btn.disabled = true; btn.textContent = 'Cleaning…'; }
+    try {
+      await api(`/api/v1/factory-runs/${encodeURIComponent(state.run.id)}/cleanup-docker`, {
+        method: 'POST', body: JSON.stringify({ confirmed: true })
+      });
+      await fetchRun(state.run.id);
+    } catch (error) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Clean run Docker'; }
+      window.alert(`Docker cleanup failed: ${error.message}`);
+    }
   });
   $('#startFreshRunBtn')?.addEventListener('click', startNewRunForm);
   $('#copyReportMdBtn')?.addEventListener('click', e => {
@@ -1904,6 +1995,7 @@ async function handleStartRun() {
       ref: f.ref.trim() || 'main',
       track: f.track,
       targetAccepted: Math.max(1, Math.min(100, Number.parseInt(f.targetAccepted, 10) || 5)),
+      difficultyMode: ['easy', 'medium', 'hard'].includes(f.difficultyMode) ? f.difficultyMode : 'mixed',
       executionMode: state.executionMode,
       llm: {
         provider: f.provider,
@@ -1967,9 +2059,13 @@ async function handleRecover(action, extra = {}) {
   if (action === 'DISMISS_ALERT') soundEngine.click();
   else soundEngine.restart();
   try {
-    const cachedKey = String(state.intakeForm?.apiKey || state.sessionApiKey || '').trim();
+    const cachedKey = String(state.recoveryLlm?.apiKey || state.intakeForm?.apiKey || state.sessionApiKey || '').trim();
     if (cachedKey) state.sessionApiKey = cachedKey;
-    const llmPayload = cachedKey ? { ...(state.run.llm || {}), apiKey: cachedKey } : undefined;
+    const selectedLlm = state.recoveryLlm?.runId === state.run.id ? state.recoveryLlm : (state.run.llm || {});
+    const llmPayload = {
+      ...selectedLlm,
+      ...(cachedKey ? { apiKey: cachedKey } : {})
+    };
     const updated = await api(`/api/v1/factory-runs/${encodeURIComponent(state.run.id)}/recover`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -1987,6 +2083,7 @@ async function handleRecover(action, extra = {}) {
 
 function startNewRunForm() {
   disconnectStream();
+  state.recoveryLlm = null;
   state.creatingNew = true;
   state.viewingStation = 'INTAKE';
   renderAll();

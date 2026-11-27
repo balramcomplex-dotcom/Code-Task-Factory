@@ -6,13 +6,18 @@ const path = require('node:path');
 // Universal Python AST validator + deterministic missing-stdlib-import healer.
 // Runs in ~30ms using host python3's real compiler/AST (no fragile regex heuristics).
 const PYTHON_AST_CHECK_SCRIPT = `
-import ast, builtins, json, sys
+import ast, builtins, json, sys, warnings
 
 code = sys.stdin.read()
 filename = sys.argv[1] if len(sys.argv) > 1 else "<generated>"
 
 try:
-    tree = ast.parse(code, filename=filename)
+    # Treat invalid string escapes as compiler errors. Docker's Python image
+    # can run with warning-to-error behavior, so generated code must pass the
+    # same stricter check before it reaches validation.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", SyntaxWarning)
+        tree = ast.parse(code, filename=filename)
 except SyntaxError as e:
     print(json.dumps({
         "ok": False,

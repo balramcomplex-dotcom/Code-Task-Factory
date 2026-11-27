@@ -24,5 +24,5 @@ FORGE is engineered for responsible, bounded AI credit usage (`src/agents.js`): 
 ## Resource & Cost Safeguards
 
 - **Sequential per-task execution:** Avoids burst rate-limit (RPM) spikes and keeps every prompt small and focused.
-- **Bounded repair loops:** Policy-enforced `maxRepairAttempts = 2` prevents runaway retry spend.
+- **Bounded repair loops:** Policy-enforced `maxRepairAttempts = 5` prevents runaway retry spend while allowing enough task-scoped repair cycles for compile, collection, and validation feedback.
 - **Offline / zero-cost modes:** Supports local **Ollama** (`$0` API cost) and **Local Contract** (`$0` deterministic offline verification), with explicit provider provenance recorded on every run.
