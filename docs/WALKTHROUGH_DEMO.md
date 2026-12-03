@@ -13,7 +13,11 @@ Use this concise runbook and recording script to record the **Walkthrough Demo V
    npm start
    ```
    Open `http://localhost:4173` in your browser.
-4. Have Terminal 2 ready with `harbor` (`harbor --version` -> `0.25.0`) on `PATH`.
+4. Have Terminal 2 ready with `harbor` (`0.25.0`) on `PATH`:
+   ```bash
+   export PATH="$HOME/.cache/forge-harbor-venv/bin:$PATH"
+   harbor --version
+   ```
 
 ---
 
@@ -30,7 +34,7 @@ Use this concise runbook and recording script to record the **Walkthrough Demo V
   npm run factory -- --repo https://github.com/pallets/click.git --commit 08b803cf32ceb2ae6a772c62d5da42757a897d44 --count 5
   ```
 - **Option B (Web UI Live Run):**
-  In `01 · INTAKE`, select `pallets/click`, paste commit `08b803cf32ceb2ae6a772c62d5da42757a897d44`, choose **Gemini (`gemini-3.5-flash`)**, and click **Start Factory Run**.
+  In `01 · INTAKE`, select `pallets/click`, paste commit `08b803cf32ceb2ae6a772c62d5da42757a897d44` into the **`GIT REF / BRANCH`** box, choose **Gemini (`gemini-3.5-flash-lite`)**, and click **Pin Repo & Start Factory →**.
 - Highlight in the live telemetry drawer / terminal:
   1. **Static Profiler:** Detects `pytest` + 69 existing public Click symbols to prevent upstream duplication.
   2. **Discovery & Diversity:** 5 distinct task families selected across CLI subsystems.
@@ -52,6 +56,8 @@ Use this concise runbook and recording script to record the **Walkthrough Demo V
 ### Scene 4: Official Harbor 0.25.x Grading (`nop` = 0.0 & `oracle` = 1.0) (3:00 – 4:00)
 - Run the exact judge commands from the Hackathon Specification in Terminal 2:
   ```bash
+  export PATH="$HOME/.cache/forge-harbor-venv/bin:$PATH"
+
   # 1. Baseline (nop) pass -> expected reward 0.0
   harbor run -p samples/track1-pallets-click/tasks/TASK-001 -a nop -k 1 -o /tmp/harbor-verify --no-delete -y
 
