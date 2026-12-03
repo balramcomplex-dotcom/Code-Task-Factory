@@ -100,6 +100,8 @@ npm start
 ```
 Open [http://localhost:4173](http://localhost:4173) to run in **Auto-Pilot** or **Step-by-Step** mode with live SSE telemetry, per-gate validation logs, and blocker recovery controls.
 
+![FORGE Interactive 7-Station Web Console](docs/FORGE.jpg)
+
 ---
 
 ## Grading Tasks with Official Harbor `0.25.x` Commands
