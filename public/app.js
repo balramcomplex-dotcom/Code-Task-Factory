@@ -233,12 +233,8 @@ function connectStream(runId) {
 
     es.addEventListener('alert', event => {
       try {
-        const payload = JSON.parse(event.data);
-        if (state.run && state.run.id === runId && payload.alert) {
-          state.run.activeBlocker = payload.alert;
-          if (state.run.machine) state.run.machine.activeBlocker = payload.alert;
-          renderAlertModal();
-        }
+        // Ignore replayed historical alerts for already-accepted runs; fetch authoritative run state instead
+        if (state.run && state.run.id === runId && state.run.status === 'ACCEPTED') return;
         fetchRun(runId);
       } catch { /* ignore */ }
     });
@@ -394,7 +390,7 @@ function renderStepper() {
     LOCKED: '—'
   }[st] || '○');
 
-  list.innerHTML = nodes.map(st => {
+  const nextStepperHtml = nodes.map(st => {
     const popCls = state.justPassed.has(st.id) ? ' just-passed' : state.justBlocked.has(st.id) ? ' just-blocked' : '';
     const cls = `station-node st-${st.status.toLowerCase()}${viewing === st.id ? ' is-viewing' : ''}${popCls}`;
     return `<li>
@@ -409,13 +405,17 @@ function renderStepper() {
     </li>`;
   }).join('');
 
-  list.querySelectorAll('[data-station]').forEach(btn => {
-    btn.onclick = () => {
-      soundEngine.click();
-      state.viewingStation = btn.dataset.station;
-      renderAll();
-    };
-  });
+  if (list._lastHtml !== nextStepperHtml) {
+    list.innerHTML = nextStepperHtml;
+    list._lastHtml = nextStepperHtml;
+    list.querySelectorAll('[data-station]').forEach(btn => {
+      btn.onclick = () => {
+        soundEngine.click();
+        state.viewingStation = btn.dataset.station;
+        renderAll();
+      };
+    });
+  }
 
   positionStepperSlider();
 

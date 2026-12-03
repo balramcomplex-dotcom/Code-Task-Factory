@@ -253,9 +253,11 @@ button, input, select { font-family: inherit; }
   transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), filter 0.24s ease;
 }
 .stepper-list > li:has(.station-node:not(:disabled)):hover {
-  transform: translateY(-3px);
   filter: drop-shadow(0 7px 12px rgba(31, 42, 37, 0.22));
   z-index: 2;
+}
+.stepper-list > li:hover > .station-node:not(:disabled) {
+  transform: translateY(-3px);
 }
 .stepper-list > li:has(.station-node.st-running) {
   animation: stationFloat 2s ease-in-out infinite;
@@ -271,9 +273,11 @@ button, input, select { font-family: inherit; }
 }
 .stepper-list > li:has(.station-node.is-viewing) {
   position: relative;
-  transform: translateY(-4px);
   filter: drop-shadow(0 7px 10px rgba(31, 42, 37, 0.24));
   z-index: 3;
+}
+.stepper-list > li > .station-node.is-viewing {
+  transform: translateY(-4px);
 }
 
 @keyframes stationFloat {
@@ -303,6 +307,7 @@ button, input, select { font-family: inherit; }
   width: 100%;
   min-width: 0;
   overflow: hidden;
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
   display: flex;
   flex-direction: column;
   align-items: center;
