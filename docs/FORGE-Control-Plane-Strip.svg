@@ -1,0 +1,122 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 880" width="500" height="880" role="img" aria-label="FORGE Control Plane Vertical Architecture Strip">
+  <defs>
+    <filter id="cardShadow" x="-10%" y="-10%" width="125%" height="130%">
+      <feDropShadow dx="0" dy="6" stdDeviation="8" flood-color="#1f2a25" flood-opacity="0.07"/>
+    </filter>
+    <marker id="arrowInk" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#4e5d56"/>
+    </marker>
+    <marker id="arrowCoral" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#e5725e"/>
+    </marker>
+    <marker id="arrowMint" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#2d9566"/>
+    </marker>
+    <marker id="arrowAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#c27803"/>
+    </marker>
+  </defs>
+
+  <!-- Warm FORGE Editorial Canvas (exact 880px height match for 70/30 split with State Machine) -->
+  <rect width="500" height="880" rx="22" fill="#f3f2ee"/>
+  <rect x="18" y="18" width="464" height="844" rx="18" fill="#ffffff" stroke="#dfe3dc" stroke-width="1.5"/>
+
+  <!-- FORGE Header Strip -->
+  <rect x="38" y="38" width="34" height="34" rx="10" fill="#e5725e"/>
+  <text x="55" y="61" text-anchor="middle" font-family="Arial, sans-serif" font-size="19" fill="#ffffff">✦</text>
+  <text x="84" y="54" font-family="Space Grotesk, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="15.5" font-weight="700" fill="#1f2a25" letter-spacing="0.4">FORGE · CONTROL PLANE</text>
+  <text x="84" y="70" font-family="DM Mono, Menlo, monospace" font-size="10" fill="#76847d" letter-spacing="0.7">RUNTIME STACK &amp; STATE PERSISTENCE</text>
+  <line x1="38" y1="88" x2="462" y2="88" stroke="#e6eae3" stroke-width="1.2"/>
+
+  <!-- Connectors -->
+  <!-- 1. UIX -> Control Plane API -->
+  <line x1="250" y1="174" x2="250" y2="252" stroke="#4e5d56" stroke-width="2" marker-end="url(#arrowInk)"/>
+
+  <!-- 2. Control Plane API -> Deterministic Orchestrator (Clean Left Rail) -->
+  <line x1="64" y1="322" x2="64" y2="554" stroke="#e5725e" stroke-width="2.2" marker-end="url(#arrowCoral)"/>
+
+  <!-- 3. Execution Workers -> Deterministic Orchestrator (Result / Error + Logs) -->
+  <line x1="242" y1="458" x2="242" y2="554" stroke="#c27803" stroke-width="2.2" marker-end="url(#arrowAmber)"/>
+
+  <!-- 4. Deterministic Orchestrator -> Execution Workers (Dispatch Upward) -->
+  <line x1="414" y1="560" x2="414" y2="464" stroke="#2d9566" stroke-width="2.2" marker-end="url(#arrowMint)"/>
+
+  <!-- 5. Deterministic Orchestrator -> PostgreSQL -->
+  <line x1="250" y1="636" x2="250" y2="704" stroke="#2d9566" stroke-width="2.2" marker-end="url(#arrowMint)"/>
+
+  <!-- Edge Label: POST / SSE -->
+  <g font-family="DM Mono, Menlo, monospace" font-size="10.5" font-weight="600" text-anchor="middle">
+    <rect x="78" y="191" width="344" height="44" rx="9" fill="#f8f7f3" stroke="#dfe3dc" stroke-width="1.2"/>
+    <text x="250" y="209" fill="#1f2a25">POST /advance, /resume, /decide</text>
+    <text x="250" y="226" fill="#c74e3a">SSE: stage, progress, ALERT</text>
+  </g>
+
+  <!-- Edge Label: result / structured error + logs -->
+  <g font-family="Space Grotesk, -apple-system, sans-serif" font-size="11.5" font-weight="600" text-anchor="middle">
+    <rect x="114" y="490" width="256" height="32" rx="8" fill="#fff6df" stroke="#c27803" stroke-width="1.2"/>
+    <text x="242" y="510" fill="#9a5b00">result / structured error + logs</text>
+  </g>
+
+  <!-- Node 1: UIX Assembly Line -->
+  <g filter="url(#cardShadow)">
+    <rect x="40" y="108" width="420" height="66" rx="12" fill="#f8f7f3" stroke="#1f2a25" stroke-width="2"/>
+    <text x="250" y="136" text-anchor="middle" font-family="Space Grotesk, -apple-system, sans-serif" font-size="15" font-weight="700" fill="#1f2a25">UIX Assembly Line</text>
+    <text x="250" y="157" text-anchor="middle" font-family="DM Mono, Menlo, monospace" font-size="11.5" fill="#4e5d56">(Pure State Projection + Alert Modal)</text>
+  </g>
+
+  <!-- Node 2: Control Plane API -->
+  <g filter="url(#cardShadow)">
+    <rect x="40" y="258" width="420" height="64" rx="12" fill="#fff1ed" stroke="#e5725e" stroke-width="2"/>
+    <text x="250" y="286" text-anchor="middle" font-family="Space Grotesk, -apple-system, sans-serif" font-size="15" font-weight="700" fill="#c74e3a">Control Plane API</text>
+    <text x="250" y="306" text-anchor="middle" font-family="DM Mono, Menlo, monospace" font-size="11.5" fill="#7a3428">(server.js + SSE /events)</text>
+  </g>
+
+  <!-- Node 3: Execution Workers (Indented right to give left rail clean 32px corridor) -->
+  <g filter="url(#cardShadow)">
+    <rect x="96" y="348" width="364" height="110" rx="12" fill="#fff1ed" stroke="#e5725e" stroke-width="2"/>
+    <text x="278" y="376" text-anchor="middle" font-family="Space Grotesk, -apple-system, sans-serif" font-size="15" font-weight="700" fill="#c74e3a">Execution Workers</text>
+
+    <!-- Stage Chips Row 1 -->
+    <g font-family="DM Mono, Menlo, monospace" font-size="11" font-weight="700" text-anchor="middle">
+      <rect x="116" y="390" width="70" height="24" rx="6" fill="#ffffff" stroke="#e5725e" stroke-width="1"/>
+      <text x="151" y="406" fill="#1f2a25">intake</text>
+
+      <rect x="194" y="390" width="90" height="24" rx="6" fill="#ffffff" stroke="#e5725e" stroke-width="1"/>
+      <text x="239" y="406" fill="#1f2a25">discovery</text>
+
+      <rect x="292" y="390" width="66" height="24" rx="6" fill="#ffffff" stroke="#e5725e" stroke-width="1"/>
+      <text x="325" y="406" fill="#1f2a25">spec</text>
+
+      <rect x="366" y="390" width="74" height="24" rx="6" fill="#e5725e"/>
+      <text x="403" y="406" fill="#ffffff">build</text>
+
+      <!-- Stage Chips Row 2 -->
+      <rect x="136" y="422" width="100" height="24" rx="6" fill="#e5f5ec" stroke="#2d9566" stroke-width="1"/>
+      <text x="186" y="438" fill="#065f46">validation</text>
+
+      <rect x="246" y="422" width="80" height="24" rx="6" fill="#e5f5ec" stroke="#2d9566" stroke-width="1"/>
+      <text x="286" y="438" fill="#065f46">oracle</text>
+
+      <rect x="336" y="422" width="84" height="24" rx="6" fill="#ffffff" stroke="#1f2a25" stroke-width="1"/>
+      <text x="378" y="438" fill="#1f2a25">package</text>
+    </g>
+  </g>
+
+  <!-- Node 4: Deterministic Orchestrator -->
+  <g filter="url(#cardShadow)">
+    <rect x="40" y="560" width="420" height="76" rx="12" fill="#2d9566" stroke="#1f6f4b" stroke-width="2"/>
+    <text x="250" y="593" text-anchor="middle" font-family="Space Grotesk, -apple-system, sans-serif" font-size="16" font-weight="700" fill="#ffffff">Deterministic Orchestrator</text>
+    <text x="250" y="616" text-anchor="middle" font-family="DM Mono, Menlo, monospace" font-size="12" fill="#e5f5ec">(src/orchestrator.js)</text>
+  </g>
+
+  <!-- Node 5: PostgreSQL Cylinder -->
+  <g filter="url(#cardShadow)">
+    <!-- Cylinder Body -->
+    <path d="M 64 728 L 64 812 A 186 18 0 0 0 436 812 L 436 728 Z" fill="#f8f7f3" stroke="#1f2a25" stroke-width="2"/>
+    <!-- Cylinder Top Ellipse -->
+    <ellipse cx="250" cy="728" rx="186" ry="18" fill="#e5f5ec" stroke="#1f2a25" stroke-width="2"/>
+    <!-- Cylinder Text -->
+    <text x="250" y="776" text-anchor="middle" font-family="Space Grotesk, -apple-system, sans-serif" font-size="16" font-weight="700" fill="#1f2a25">PostgreSQL</text>
+    <text x="250" y="798" text-anchor="middle" font-family="DM Mono, Menlo, monospace" font-size="11.5" fill="#4e5d56">states, transitions, policies, profiles</text>
+  </g>
+</svg>
