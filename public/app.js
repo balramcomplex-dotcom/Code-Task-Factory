@@ -537,13 +537,9 @@ function renderIntake(run) {
         </div>
         <div class="field">
           <label for="inModel">Model</label>
-          <input id="inModel" list="${f.provider === 'gemini' ? 'geminiModelList' : ''}" value="${escapeHtml(f.model)}">
-          ${f.provider === 'gemini' ? `<datalist id="geminiModelList">
-            <option value="gemini-4-neon">Gemini 4 Neon</option>
-            <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash Lite</option>
-            <option value="gemini-3.5-flash">Gemini 3.5 Flash</option>
-            <option value="gemini-3-flash-preview">Gemini 3 Flash Preview</option>
-          </datalist>` : ''}
+          ${f.provider === 'gemini' ? `<select id="inModel">
+            ${[...new Set(['gemini-4-neon', 'gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-3-flash-preview', ...(f.model ? [f.model] : [])])].map(m => `<option value="${escapeHtml(m)}" ${f.model === m ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('')}
+          </select>` : `<input id="inModel" value="${escapeHtml(f.model)}">`}
         </div>
         <div class="field">
           <label for="inEndpoint">Ollama Endpoint</label>
@@ -1544,13 +1540,9 @@ function renderAlertModal() {
             <option value="ollama" ${recoveryLlm.provider === 'ollama' ? 'selected' : ''}>Ollama</option>
             <option value="gemini" ${recoveryLlm.provider === 'gemini' ? 'selected' : ''}>Gemini</option>
           </select>
-          <input id="recoveryModel" list="${recoveryLlm.provider === 'gemini' ? 'recoveryGeminiModelList' : ''}" value="${escapeHtml(recoveryLlm.model || '')}" placeholder="model name" title="Model">
-          ${recoveryLlm.provider === 'gemini' ? `<datalist id="recoveryGeminiModelList">
-            <option value="gemini-4-neon">Gemini 4 Neon</option>
-            <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash Lite</option>
-            <option value="gemini-3.5-flash">Gemini 3.5 Flash</option>
-            <option value="gemini-3-flash-preview">Gemini 3 Flash Preview</option>
-          </datalist>` : ''}
+          ${recoveryLlm.provider === 'gemini' ? `<select id="recoveryModel" title="Model">
+            ${[...new Set(['gemini-4-neon', 'gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-3-flash-preview', ...(recoveryLlm.model ? [recoveryLlm.model] : [])])].map(m => `<option value="${escapeHtml(m)}" ${recoveryLlm.model === m ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('')}
+          </select>` : `<input id="recoveryModel" value="${escapeHtml(recoveryLlm.model || '')}" placeholder="model name" title="Model">`}
           ${recoveryLlm.provider === 'gemini' ? `<input id="recoveryApiKey" type="password" value="${escapeHtml(state.sessionApiKey || '')}" placeholder="Gemini API key" title="Gemini API key">` : ''}
           <span class="recovery-engine-help">Used for retry, repair, and restart</span>
         </div>
@@ -1612,9 +1604,11 @@ function renderAlertModal() {
     state.recoveryLlm = { ...state.recoveryLlm, provider, model: defaults[provider] || state.recoveryLlm.model };
     renderAlertModal();
   });
-  root.querySelector('#recoveryModel')?.addEventListener('input', event => {
+  const onRecoveryModel = event => {
     state.recoveryLlm = { ...state.recoveryLlm, model: event.target.value };
-  });
+  };
+  root.querySelector('#recoveryModel')?.addEventListener('input', onRecoveryModel);
+  root.querySelector('#recoveryModel')?.addEventListener('change', onRecoveryModel);
   root.querySelector('#recoveryApiKey')?.addEventListener('input', event => {
     state.sessionApiKey = event.target.value;
     state.recoveryLlm = { ...state.recoveryLlm, apiKey: event.target.value };
@@ -1861,7 +1855,9 @@ function bindStageEvents() {
     renderTopbar();
     renderStageCanvas();
   });
-  $('#inModel')?.addEventListener('input', e => { state.intakeForm.model = e.target.value; });
+  const onIntakeModel = e => { state.intakeForm.model = e.target.value; };
+  $('#inModel')?.addEventListener('input', onIntakeModel);
+  $('#inModel')?.addEventListener('change', onIntakeModel);
   $('#inEndpoint')?.addEventListener('input', e => { state.intakeForm.endpoint = e.target.value; });
   $('#inNumCtx')?.addEventListener('input', e => { state.intakeForm.numCtx = Math.max(2048, Math.min(32768, Number.parseInt(e.target.value, 10) || 8192)); e.target.value = state.intakeForm.numCtx; });
   $('#inNumPredict')?.addEventListener('input', e => { state.intakeForm.numPredict = Math.max(256, Math.min(16384, Number.parseInt(e.target.value, 10) || 3072)); e.target.value = state.intakeForm.numPredict; });
