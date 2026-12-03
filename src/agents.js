@@ -354,9 +354,10 @@ async function runAgent(agent, prompt, input, outputFactory, llmConfig, progress
     };
   }
   if (agent?.id === 'task-planner' && input?.mode === 'repository-discovery' && prompt) {
+    const desiredCount = Math.min(Number(input.candidateBudget || 15), Math.max(Number(input.target || 5) + 3, 8));
     prompt = {
       ...prompt,
-      system_prompt: `${prompt.system_prompt} Use repositoryProfile and staticProfile (manifest, alreadyImplementedSymbols, testConventions, dependencyGraph) to propose substantively distinct, realistic NEW feature-development tasks. HARD RULES: (1) NEVER propose features already present in alreadyImplementedSymbols or existing modules; (2) NEVER propose bug fixes, docs-only, README-only, or config-only tasks; (3) NEVER require external network calls or real credentials; (4) Every proposal must target a distinct subsystem/extension point with verifiable behavior in isolated Docker using the repository's own testRunner and installed dependencies. Return strict JSON: {"proposals":[{"title","summary","family","difficulty","requirements":[],"acceptanceCriteria":[],"rationale","sourceFiles":[]}]}.`
+      system_prompt: `${prompt.system_prompt} Use repositoryProfile and staticProfile (manifest, alreadyImplementedSymbols, testConventions, dependencyGraph) to propose AT LEAST ${desiredCount} substantively distinct, realistic NEW feature-development tasks spanning diverse architectural families/subsystems (so backup candidates are available if any task fails validation). HARD RULES: (1) NEVER propose features already present in alreadyImplementedSymbols or existing modules; (2) NEVER propose bug fixes, docs-only, README-only, or config-only tasks; (3) NEVER require external network calls or real credentials; (4) Every proposal must target a distinct subsystem/extension point with verifiable behavior in isolated Docker using the repository's own testRunner and installed dependencies. Return strict JSON: {"proposals":[{"title","summary","family","difficulty","requirements":[],"acceptanceCriteria":[],"rationale","sourceFiles":[]}]}.`
     };
   }
   if (agent?.id === 'spec-writer' && input?.mode === 'task-specification' && prompt) {

@@ -71,3 +71,27 @@ test('repository intake detects Node ecosystem and orchestrator does not deadloc
   assert.equal(machine.stations[0].summary, 'Baseline WARN');
   assert.equal(machine.canAdvance, true);
 });
+
+const { selectDistinctProposals, pickBackupProposal } = require('../scripts/run-factory');
+
+test('backup-candidate promotion selects diverse primary proposals and promotes distinct family backup', () => {
+  const pool = [
+    { id: 'p1', family: 'ParamType', title: 'FuzzyChoice' },
+    { id: 'p2', family: 'Command', title: 'JsonOutput' },
+    { id: 'p3', family: 'Group', title: 'MenuGroup' },
+    { id: 'p4', family: 'Parameter', title: 'EnvFile' },
+    { id: 'p5', family: 'Termui', title: 'ProgressEta' },
+    { id: 'p6', family: 'ParamType', title: 'DurationType' },
+    { id: 'p7', family: 'Formatting', title: 'MarkdownHelp' }
+  ];
+  const primary = selectDistinctProposals(pool, 5);
+  assert.equal(primary.length, 5);
+  const backups = pool.filter(p => !primary.some(x => x.id === p.id));
+  assert.equal(backups.length, 2);
+
+  // When Group (p3) fails, pickBackupProposal prefers Formatting (p7) over duplicate ParamType (p6)
+  const accepted = primary.filter(p => p.id !== 'p3');
+  const promoted = pickBackupProposal(backups, accepted);
+  assert.equal(promoted.id, 'p7');
+  assert.equal(backups.length, 1);
+});

@@ -50,6 +50,14 @@ function selectDistinctProposals(proposals, count) {
   return selected;
 }
 
+function pickBackupProposal(backupPool, acceptedTasks) {
+  if (!backupPool.length) return null;
+  const acceptedFamilies = new Set((acceptedTasks || []).map(t => String(t.family || '').toLowerCase()));
+  const diverseIdx = backupPool.findIndex(p => !acceptedFamilies.has(String(p.family || '').toLowerCase()));
+  const idx = diverseIdx >= 0 ? diverseIdx : 0;
+  return backupPool.splice(idx, 1)[0];
+}
+
 async function main() {
   const opts = parseArgs(process.argv);
   const isTrack1 = /github\.com\/(pallets\/click|colinhacks\/zod|open-source-parsers\/jsoncpp)(?:\.git)?\/?$/i.test(opts.repo);
@@ -90,6 +98,8 @@ async function main() {
   console.log(`  -> Discovered ${proposals.length} candidate proposals.`);
   const chosen = selectDistinctProposals(proposals, opts.count);
   const chosenIds = new Set(chosen.map(p => p.id));
+  const backupPool = proposals.filter(p => !chosenIds.has(p.id));
+  console.log(`  -> Selected ${chosen.length} primary + ${backupPool.length} backup candidate(s) in reserve.`);
   const decisions = proposals.map(p => ({ proposalId: p.id, state: chosenIds.has(p.id) ? 'APPROVED' : 'REJECTED' }));
   run = await orchestrator.decideProposals(runId, decisions);
   for (const t of run.tasks || []) {
@@ -135,19 +145,66 @@ async function main() {
       r.failureReason = null;
       r.repairTaskIds = pending.map(t => t.id);
       r.validationTaskIds = pending.map(t => t.id);
-      r.tasks = (r.tasks || []).map(t => (t.status === 'ACCEPTED' || t.status === 'VALIDATED')
+      r.tasks = (r.tasks || []).map(t => (['ACCEPTED', 'VALIDATED', 'QUARANTINED'].includes(t.status))
         ? t
         : { ...t, retryAttempt: (t.retryAttempt || 0) + 1, status: 'REPAIR_PENDING' }
       );
     });
   }
 
-  // Run one final full-run validation check if we did targeted repairs so Harbor Oracle verifies all accepted tasks together
+  // Additive Backup-Candidate Promotion: if any slot still failed after maxRepairs,
+  // quarantine it and promote the next distinct backup proposal from Discovery until target count is reached.
+  const llmCfg = { provider: opts.provider, model: opts.model, apiKey: process.env.GEMINI_LLM_KEY || '' };
+  while (backupPool.length > 0) {
+    run = orchestrator.getRun(runId);
+    const activeTasks = (run.tasks || []).filter(t => t.status !== 'QUARANTINED');
+    const validated = activeTasks.filter(t => ['ACCEPTED', 'VALIDATED'].includes(t.status));
+    const failing = activeTasks.filter(t => !['ACCEPTED', 'VALIDATED'].includes(t.status));
+    if (validated.length >= opts.count || !failing.length) break;
+
+    const failedTask = failing[0];
+    const backup = pickBackupProposal(backupPool, validated);
+    if (!backup) break;
+
+    console.log(`\n[BACKUP PROMOTION] Quarantining ${failedTask.displayId || failedTask.id} -> promoting backup (${backup.difficulty} · ${backup.family}): ${backup.title}`);
+    const { promotedTask } = await orchestrator.promoteBackupProposal(runId, failedTask.id, backup.id);
+    const pid = promotedTask.id;
+
+    console.log(`  -> [03 · SPECIFY] Specifying replacement ${pid}...`);
+    run = await orchestrator.runStageById(runId, 'SPECIFY', llmCfg);
+    if (run.status === 'BLOCKED' || run.status === 'FAILED') continue;
+
+    for (let bAttempt = 0; bAttempt <= 1; bAttempt++) {
+      orchestrator.updateRun(runId, r => {
+        r.activeBlocker = null;
+        r.failureReason = null;
+        r.repairTaskIds = [pid];
+        r.validationTaskIds = [pid];
+      });
+      console.log(`  -> [04 · BUILD] Building ${pid} (attempt ${bAttempt + 1}/2)...`);
+      run = await orchestrator.runStageById(runId, 'BUILD', llmCfg);
+      if (run.status === 'BLOCKED') break;
+      console.log(`  -> [05 · VALIDATE] Validating ${pid}...`);
+      run = await orchestrator.runStageById(runId, 'VALIDATE', llmCfg);
+      const latestTask = (run.tasks || []).find(t => t.id === pid);
+      if (latestTask && ['ACCEPTED', 'VALIDATED'].includes(latestTask.status)) {
+        console.log(`  -> [PASS] Replacement ${pid} validated!`);
+        break;
+      }
+      if (bAttempt === 0) {
+        orchestrator.updateRun(runId, r => {
+          r.tasks = (r.tasks || []).map(t => t.id === pid ? { ...t, retryAttempt: (t.retryAttempt || 0) + 1, status: 'REPAIR_PENDING' } : t);
+        });
+      }
+    }
+  }
+
+  // Run one final full-run validation check if we did targeted repairs or backup promotions so Harbor Oracle verifies all active tasks together
   run = orchestrator.getRun(runId);
-  if (run.validationTaskIds) {
-    orchestrator.updateRun(runId, r => { r.validationTaskIds = null; r.activeBlocker = null; });
-    console.log(`[05 · VALIDATE] Final unified run validation pass across all tasks...`);
-    run = await orchestrator.runStageById(runId, 'VALIDATE', { provider: opts.provider, model: opts.model, apiKey: process.env.GEMINI_LLM_KEY || '' });
+  if (run.validationTaskIds || run.repairTaskIds) {
+    orchestrator.updateRun(runId, r => { r.validationTaskIds = null; r.repairTaskIds = null; r.activeBlocker = null; });
+    console.log(`[05 · VALIDATE] Final unified run validation pass across all active tasks...`);
+    run = await orchestrator.runStageById(runId, 'VALIDATE', llmCfg);
   }
 
   // Station 06: PACKAGE
@@ -165,7 +222,11 @@ async function main() {
   process.exit(process.exitCode || 0);
 }
 
-main().catch(err => {
-  console.error(`\n[FATAL] Factory run failed:`, err.message || err);
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch(err => {
+    console.error(`\n[FATAL] Factory run failed:`, err.message || err);
+    process.exit(1);
+  });
+}
+
+module.exports = { parseArgs, selectDistinctProposals, pickBackupProposal };

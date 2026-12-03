@@ -1122,9 +1122,12 @@ async function seedOperatorBuild(runId, bundles = []) {
 async function runSpecifyStage(runId, configuredLlm = {}) {
   const initial = getRun(runId);
   if (!initial || isCancelled(runId)) return initial;
-  const tasks = (initial.tasks || []).filter(t =>
-    (initial.proposals || []).some(p => p.id === t.proposalId && p.state === 'APPROVED') || !initial.proposals?.length
+  const allTasks = initial.tasks || [];
+  const tasks = allTasks.filter(t =>
+    t.status !== 'QUARANTINED' &&
+    ((initial.proposals || []).some(p => p.id === t.proposalId && p.state === 'APPROVED') || !initial.proposals?.length)
   );
+  const tasksNeedingSpec = tasks.filter(t => !(t.specification && ['SPECIFIED', 'VALIDATED', 'ACCEPTED'].includes(t.status)));
   if (!tasks.length) {
     return emitBlocker(runId, {
       station: 'DISCOVERY',
@@ -1159,14 +1162,17 @@ async function runSpecifyStage(runId, configuredLlm = {}) {
   };
 
   try {
-    const result = await runSpecificationPipeline(initial.repository, tasks, llmConfig, recordProgress, controller.signal);
+    const result = tasksNeedingSpec.length
+      ? await runSpecificationPipeline(initial.repository, tasksNeedingSpec, llmConfig, recordProgress, controller.signal)
+      : { agents: [], specifications: [] };
     if (isCancelled(runId)) return getRun(runId);
 
-    await persistAgentRuns(runId, result.agents);
-    await persistTaskSpecifications(runId, result.specifications.map(item => item.output));
+    if (result.agents.length) await persistAgentRuns(runId, result.agents);
+    if (result.specifications.length) await persistTaskSpecifications(runId, result.specifications.map(item => item.output));
     const byTask = new Map(result.specifications.map(item => [item.output.taskId, item.output]));
 
-    const specifiedTasks = tasks.map(task => {
+    const specifiedTasks = allTasks.map(task => {
+      if (task.status === 'QUARANTINED' || !byTask.has(task.id)) return task;
       const spec = byTask.get(task.id) || {
         taskId: task.id,
         title: task.title,
@@ -1277,7 +1283,7 @@ async function runBuildStage(runId, configuredLlm = {}) {
     }));
 
     const repairFeedback = initial.repairFeedback || '';
-    const candidatesToBuild = tasks.filter(t => t.status !== 'ACCEPTED' && t.status !== 'VALIDATED');
+    const candidatesToBuild = tasks.filter(t => !['ACCEPTED', 'VALIDATED', 'QUARANTINED'].includes(t.status));
     const targetedTasks = initial.repairTaskIds?.length
       ? candidatesToBuild.filter(task => initial.repairTaskIds.includes(task.id))
       : candidatesToBuild;
@@ -1597,8 +1603,9 @@ async function runValidateStage(runId) {
   const initial = getRun(runId);
   if (!initial || isCancelled(runId)) return initial;
   const allTasks = initial.tasks || [];
+  const activeTasks = allTasks.filter(task => task.status !== 'QUARANTINED');
   const validationTaskIds = initial.validationTaskIds?.length ? new Set(initial.validationTaskIds) : null;
-  const tasks = validationTaskIds ? allTasks.filter(task => validationTaskIds.has(task.id)) : allTasks;
+  const tasks = validationTaskIds ? activeTasks.filter(task => validationTaskIds.has(task.id)) : activeTasks;
   if (!tasks.length) {
     return emitBlocker(runId, {
       station: 'VALIDATE',
@@ -2352,6 +2359,86 @@ async function diagnoseActiveBlocker(runId, { force = false } = {}) {
   });
 }
 
+async function promoteBackupProposal(runId, failedTaskId, backupProposalId) {
+  const existing = getRun(runId);
+  if (!existing) throw new Error('Run not found');
+  const proposal = (existing.proposals || []).find(p => p.id === backupProposalId);
+  if (!proposal) throw new Error(`Backup proposal not found: ${backupProposalId}`);
+  const failedTask = (existing.tasks || []).find(t => t.id === failedTaskId || t.displayId === failedTaskId);
+  if (!failedTask) throw new Error(`Failed task not found: ${failedTaskId}`);
+
+  // Remove any generated workspace files belonging solely to the quarantined task so they cannot interfere with the replacement
+  const repoRoot = existing.repository?.path ? path.resolve(existing.repository.path) : null;
+  if (repoRoot) {
+    const otherTaskFiles = new Set(
+      (existing.tasks || [])
+        .filter(t => t.id !== failedTask.id && t.status !== 'QUARANTINED')
+        .flatMap(t => [...(t.implementationFiles || []), ...(t.testFiles || [])])
+    );
+    for (const rel of [...(failedTask.implementationFiles || []), ...(failedTask.testFiles || [])]) {
+      if (otherTaskFiles.has(rel)) continue;
+      const full = path.resolve(repoRoot, rel);
+      if (full.startsWith(`${repoRoot}${path.sep}`) && fs.existsSync(full)) {
+        try { fs.rmSync(full, { force: true }); } catch { /* ignore */ }
+      }
+    }
+  }
+
+  await query('UPDATE discovery_proposals SET state=$1 WHERE run_id=$2 AND proposal_id=$3', ['APPROVED', runId, proposal.id]).catch(() => {});
+  const quarantineStateId = await taskStateId('QUARANTINED').catch(() => null);
+  if (quarantineStateId) {
+    await query('UPDATE task_candidates SET state_id=$2, failure_reason=$3 WHERE task_id=$1', [
+      `${runId}:${failedTask.id}`,
+      quarantineStateId,
+      `Quarantined and replaced by backup proposal ${proposal.id}`
+    ]).catch(() => {});
+  }
+
+  const nextNum = (existing.tasks || []).length + 1;
+  const newTaskId = `TASK-${String(nextNum).padStart(3, '0')}`;
+  const promotedTask = {
+    id: newTaskId,
+    displayId: newTaskId,
+    runId,
+    proposalId: proposal.id,
+    templateId: proposal.templateId || null,
+    family: proposal.family,
+    difficulty: proposal.difficulty,
+    title: proposal.title,
+    summary: proposal.summary,
+    requirements: proposal.requirements || [],
+    checks: proposal.checks || [],
+    sourceFiles: proposal.sourceFiles || [],
+    solutionPath: proposal.solutionPath || null,
+    testPath: proposal.testPath || null,
+    baselinePath: proposal.baselinePath || null,
+    mutantPath: proposal.mutantPath || null,
+    promotedFrom: failedTask.id,
+    status: 'PROPOSED'
+  };
+
+  const { policy } = await loadPolicyBundle();
+  await persistTaskCandidates(runId, [promotedTask], Math.max(nextNum, policy.config_json.candidateBudget || nextNum)).catch(() => {});
+
+  const updated = updateRun(runId, run => {
+    run.proposals = (run.proposals || []).map(p => p.id === proposal.id ? { ...p, state: 'APPROVED' } : p);
+    run.tasks = [
+      ...(run.tasks || []).map(t => t.id === failedTask.id ? { ...t, status: 'QUARANTINED', replacedBy: newTaskId } : t),
+      promotedTask
+    ];
+    run.activeBlocker = null;
+    run.failureReason = null;
+    pushEvent(run, {
+      stage: 'DISCOVERY',
+      status: 'INFO',
+      taskId: newTaskId,
+      message: `Quarantined ${failedTask.displayId || failedTask.id} and promoted backup candidate ${newTaskId} (${promotedTask.family}): ${promotedTask.title}`
+    });
+  });
+
+  return { run: updated, promotedTask };
+}
+
 module.exports = {
   STATIONS,
   STATION_IDS,
@@ -2361,6 +2448,7 @@ module.exports = {
   getRun,
   startRun,
   decideProposals,
+  promoteBackupProposal,
   seedOperatorProposals,
   seedOperatorBuild,
   advance,
