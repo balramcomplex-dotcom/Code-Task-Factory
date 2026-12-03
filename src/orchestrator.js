@@ -1277,7 +1277,7 @@ async function runBuildStage(runId, configuredLlm = {}) {
     }));
 
     const repairFeedback = initial.repairFeedback || '';
-    const candidatesToBuild = tasks.filter(t => t.status !== 'ACCEPTED');
+    const candidatesToBuild = tasks.filter(t => t.status !== 'ACCEPTED' && t.status !== 'VALIDATED');
     const targetedTasks = initial.repairTaskIds?.length
       ? candidatesToBuild.filter(task => initial.repairTaskIds.includes(task.id))
       : candidatesToBuild;
@@ -1443,7 +1443,7 @@ async function runBuildStage(runId, configuredLlm = {}) {
 
     for (const task of tasks) {
       // Preserve already-ACCEPTED tasks untouched across repair cycles
-      if (task.status === 'ACCEPTED' && tasksToBuild.length < tasks.length) {
+      if ((task.status === 'ACCEPTED' || task.status === 'VALIDATED') && tasksToBuild.length < tasks.length) {
         updatedTasks.push(task);
         continue;
       }
@@ -1767,20 +1767,24 @@ async function runValidateStage(runId) {
       const complete = await appendOracleResult(runId, task, initialValidation, oracle);
       const gatesMap = Object.fromEntries(complete.checks.map(check => [check.checkName, check.status]));
       const passed = complete.status === 'PASS';
-      const firstFailed = complete.checks.find(c => c.status !== 'PASS');
+      const taskGatesPassed = initialValidation.status === 'PASS';
+      const oracleOnlySkipped = taskGatesPassed && oracle.status === 'NOT_RUN';
+      const firstFailed = oracleOnlySkipped
+        ? null
+        : complete.checks.find(c => c.status !== 'PASS');
       if (firstFailed) failedGates.push({ taskId: task.id, displayId: task.displayId || task.id, check: firstFailed });
 
-      const status = passed ? 'ACCEPTED' : 'REPAIR_PENDING';
-      const stateId = await taskStateId(passed ? 'ACCEPTED' : 'REPAIR_PENDING');
+      const status = passed ? 'ACCEPTED' : (oracleOnlySkipped ? 'VALIDATED' : 'REPAIR_PENDING');
+      const stateId = await taskStateId(status);
       if (stateId) {
         await query(
           'UPDATE task_candidates SET state_id=$2, failure_reason=$3 WHERE task_id=$1',
-          [`${runId}:${task.id}`, stateId, passed ? null : `${firstFailed?.checkName || 'validation'} failed`]
+          [`${runId}:${task.id}`, stateId, (passed || oracleOnlySkipped) ? null : `${firstFailed?.checkName || 'validation'} failed`]
         );
       }
 
       let taskRepairFeedback = null;
-      if (!passed && firstFailed) {
+      if (!passed && !oracleOnlySkipped && firstFailed) {
         const rawOut = [firstFailed.stdout, firstFailed.stderr].filter(Boolean).join('\n');
         const chainMarker = 'During handling of the above exception, another exception occurred:';
         const focusedOut = rawOut.includes(chainMarker)
@@ -1804,8 +1808,8 @@ async function runValidateStage(runId) {
       validatedTasks.push({
         ...task,
         status,
-        failureReason: passed ? null : `${firstFailed?.checkName || 'Validation gate'} failed (exit ${firstFailed?.exitCode ?? 1})`,
-        repairFeedback: passed ? null : taskRepairFeedback,
+        failureReason: (passed || oracleOnlySkipped) ? null : `${firstFailed?.checkName || 'Validation gate'} failed (exit ${firstFailed?.exitCode ?? 1})`,
+        repairFeedback: (passed || oracleOnlySkipped) ? null : taskRepairFeedback,
         validation: {
           ...gatesMap,
           status: complete.status,
@@ -1822,7 +1826,7 @@ async function runValidateStage(runId) {
         if (run.validationAttempt?.id !== validationAttemptId) return;
         run.validationAttempt.tasks[task.id] = {
           ...(run.validationAttempt.tasks[task.id] || {}),
-          status: complete.status === 'PASS' ? 'ACCEPTED' : 'REPAIR_PENDING',
+          status,
           checks: complete.checks,
           validationRunId: complete.validationRunId
         };
@@ -1991,6 +1995,12 @@ async function runExportStage(runId) {
         : `Factory run PARTIAL: ${acceptedCount}/${target} tasks accepted (below target policy)`
     });
   });
+
+  // Automatically clean per-run Docker validation/oracle images & temp validation workspaces so disk usage stays bounded
+  await cleanupDockerForRun(runId).catch(() => {});
+  try {
+    fs.rmSync(path.join(ROOT, 'data', 'validation-workspaces', runId.replace(/[^a-zA-Z0-9._-]/g, '_')), { recursive: true, force: true });
+  } catch { /* non-fatal */ }
 
   if (finalStatus === 'PARTIAL') {
     return emitBlocker(runId, {
@@ -2205,7 +2215,7 @@ async function recover(runId, action, payload = {}) {
       r.llm = { ...(r.llm || {}), ...publicLlmConfig(llm) };
       r.activeBlocker = null;
       r.repairFeedback = feedback;
-      r.tasks = (r.tasks || []).map(t => t.status === 'ACCEPTED' ? t : { ...t, retryAttempt: (t.retryAttempt || 0) + 1, status: 'REPAIR_PENDING' });
+      r.tasks = (r.tasks || []).map(t => ['ACCEPTED', 'VALIDATED'].includes(t.status) ? t : { ...t, retryAttempt: (t.retryAttempt || 0) + 1, status: 'REPAIR_PENDING' });
       pushEvent(r, { stage: 'BUILD', status: 'RUNNING', message: `Policy repair triggered (limit ${maxRepair}) with diagnostic feedback · ${llm.model}` , details: { provider: resolveProvider(llm), model: llm.model } });
     });
     const runner = run.executionMode !== 'step_by_step'
@@ -2354,6 +2364,8 @@ module.exports = {
   seedOperatorProposals,
   seedOperatorBuild,
   advance,
+  runStageById,
+  updateRun,
   runValidationFromTerminal,
   setExecutionMode,
   recover,

@@ -1,0 +1,49 @@
+{
+  "format": "harbor",
+  "harborVersion": "0.25.x",
+  "runId": "run-mx7fgxk8",
+  "sourceCommit": "08b803cf32ceb2ae6a772c62d5da42757a897d44",
+  "validationProfile": "strict",
+  "tasks": [
+    {
+      "taskId": "TASK-001",
+      "title": "Fuzzy Choice Parameter Type",
+      "difficulty": "medium",
+      "status": "ACCEPTED",
+      "packagePath": "tasks/TASK-001",
+      "manifestChecksum": "sha256:08844969d7dc95272c68d3a7aa3d826c16bd2ea7aa6ac19d695a310850013b14"
+    },
+    {
+      "taskId": "TASK-002",
+      "title": "Automatic JSON Output Decorator",
+      "difficulty": "medium",
+      "status": "ACCEPTED",
+      "packagePath": "tasks/TASK-002",
+      "manifestChecksum": "sha256:4afc07b54a34cef77f09d03528487138c0387632e2a556606920e59831ab7dda"
+    },
+    {
+      "taskId": "TASK-003",
+      "title": "Interactive Menu Group",
+      "difficulty": "hard",
+      "status": "ACCEPTED",
+      "packagePath": "tasks/TASK-003",
+      "manifestChecksum": "sha256:f6c0e0de70773e9ec80239992e24036c32ff9f5c38d551a6068ed189b6ba770f"
+    },
+    {
+      "taskId": "TASK-004",
+      "title": "Environment File Option Decorator",
+      "difficulty": "medium",
+      "status": "ACCEPTED",
+      "packagePath": "tasks/TASK-004",
+      "manifestChecksum": "sha256:3901aee0b19bfa5dfb93f3ef7e42ff04ee05886762d77b8dee0b03e15a50e7e5"
+    },
+    {
+      "taskId": "TASK-005",
+      "title": "Enhanced Progress Bar with Speed and ETA Formatting",
+      "difficulty": "medium",
+      "status": "ACCEPTED",
+      "packagePath": "tasks/TASK-005",
+      "manifestChecksum": "sha256:b8b75d488094165aa5fad45f3d22c45a5268537df1ddba78df69e2dd07d3a176"
+    }
+  ]
+}

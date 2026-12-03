@@ -7,7 +7,9 @@
     "start": "node server.js",
     "test": "node --test test/*.test.js",
     "db:migrate": "node db/migrate.js",
-    "validate:run": "node scripts/validate-run.js"
+    "factory": "node scripts/run-factory.js",
+    "validate:run": "node scripts/validate-run.js",
+    "verify:harbor": "bash scripts/verify-harbor-package.sh"
   },
   "dependencies": {
     "dotenv": "^16.4.7",

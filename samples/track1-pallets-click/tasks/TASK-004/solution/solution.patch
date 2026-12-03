@@ -1,0 +1,52 @@
+--- /dev/null
++++ b/src/click/forge_env_file.py
+@@ -0,0 +1,49 @@
++import os
++import click
++
++
++def env_file_option(*args, **kwargs):
++    """Decorator that adds a --env-file option to a command to load environment variables."""
++    if not args:
++        args = ("--env-file",)
++
++    kwargs.setdefault("help", "Load environment variables from a file.")
++    kwargs.setdefault("type", click.Path(exists=False, dir_okay=False))
++    kwargs.setdefault("is_eager", True)
++    kwargs.setdefault("expose_value", False)
++
++    def callback(ctx, param, value):
++        if not value:
++            return None
++
++        env_path = value
++        if not os.path.exists(env_path):
++            raise click.BadParameter(f"Env file '{env_path}' does not exist.")
++
++        try:
++            with open(env_path, "r", encoding="utf-8") as f:
++                for line in f:
++                    stripped = line.strip()
++                    if not stripped or stripped.startswith("#"):
++                        continue
++                    if "=" not in stripped:
++                        raise click.BadParameter(f"Malformed line in env file: {line.strip()}")
++
++                    key, val = stripped.split("=", 1)
++                    key = key.strip()
++                    val = val.strip()
++
++                    if (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):
++                        if len(val) >= 2:
++                            val = val[1:-1]
++
++                    os.environ[key] = val
++        except click.ClickException:
++            raise
++        except Exception as e:
++            raise click.BadParameter(f"Error reading env file '{env_path}': {e}")
++
++        return value
++
++    kwargs["callback"] = callback
++    return click.option(*args, **kwargs)

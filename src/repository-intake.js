@@ -53,14 +53,23 @@ function repoDisplayName(sourceUrl, requestedPath, fixturePath) {
 async function intakeRepository(input = {}, runId) {
   if (input.track === 'track1') validateTrack1Intake(input);
   const sourceUrl = input.repository_url ? String(input.repository_url).trim() : null;
-  const ref = input.ref || 'main';
+  const ref = String(input.base_commit || input.ref || 'main').trim();
   const fixturePath = path.join(ROOT, 'fixture-repo');
   const requestedPath = input.local_path ? path.resolve(input.local_path) : fixturePath;
   let localPath = requestedPath;
   if (sourceUrl && !sourceUrl.startsWith('local://')) {
     const cloneRoot = path.join(ROOT, 'data', 'workspaces', runId);
-    fs.mkdirSync(path.dirname(cloneRoot), { recursive: true });
-    await command('git', ['clone', '--depth', '1', '--branch', ref, sourceUrl, cloneRoot], ROOT);
+    fs.rmSync(cloneRoot, { recursive: true, force: true });
+    if (/^[0-9a-f]{40}$/i.test(ref)) {
+      fs.mkdirSync(cloneRoot, { recursive: true });
+      await command('git', ['init'], cloneRoot);
+      await command('git', ['remote', 'add', 'origin', sourceUrl], cloneRoot);
+      await command('git', ['fetch', '--depth', '1', 'origin', ref], cloneRoot);
+      await command('git', ['checkout', 'FETCH_HEAD'], cloneRoot);
+    } else {
+      fs.mkdirSync(path.dirname(cloneRoot), { recursive: true });
+      await command('git', ['clone', '--depth', '1', '--branch', ref, sourceUrl, cloneRoot], ROOT);
+    }
     localPath = cloneRoot;
   } else {
     if (!fs.existsSync(requestedPath)) throw new Error(`Repository path does not exist: ${requestedPath}`);

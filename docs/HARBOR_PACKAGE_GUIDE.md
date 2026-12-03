@@ -1,36 +1,50 @@
-# FORGE — Harbor Task Package Guide
+# FORGE — Harbor 0.25.x Task Package Guide
 
-In an AI coding evaluation benchmark (such as **Harbor** / SWE-bench), each exported package is a self-contained, tamper-evident exam kit used to evaluate AI coding systems without shortcuts.
+Every task bundle exported by FORGE strictly conforms to the **Harbor 0.25.x (`harbor==0.25.*`)** 5-component specification for Track 1 evaluation.
 
-## Package Contents & Jury Verification Matrix
-
-| File in Harbor Package | What the Jury / Evaluator Does With It | Evaluation Criterion Proved |
-| :--- | :--- | :--- |
-| **`manifest.json`** *(top-level & per-task)* | Reads `sourceCommit` (pinned Git SHA) to check out the exact starting repository version, and verifies **SHA-256 checksums** so artifacts cannot be tampered with after validation. | **Implementation & Repeatability (25%)** |
-| **`task.json`** | Feeds **only** this specification (requirements + acceptance criteria) as the prompt to an AI coding agent under test — hiding the reference solution and hidden tests. | **Variation (20%) & Clarity (15%)** |
-| **`tests.js`** | Executes this hidden, independent test suite against the AI agent's code to grade whether the AI actually solved the feature without shortcuts. | **Validity (25%)** |
-| **`reference.patch` & `reference-solution.js`** | Proves the task is **genuinely solvable** (applying the gold patch passes all feature + regression tests). | **Validity (25%)** |
-| **`validation-evidence.json`** | Audits the 30/30 deterministic proofs: tests **fail** on unmodified baseline (discrimination), **pass** on reference (solvability), keep existing tests green (regression safety), **fail** on broken mutants (mutation sensitivity), and **pass** inside `--network none` Docker Harbor Oracle. | **Validity (25%) & Engineering Judgement (15%)** |
-
-## Exported Package Layout
+## Per-Task 5-Component Directory Structure
 
 ```text
-data/packages/<run-id>/
-├── manifest.json                  # Top-level Harbor manifest, pinned sourceCommit & task checksums
-├── validation-evidence.json       # Complete 6-gate deterministic + Docker Harbor Oracle proofs
+<package-dir>/
+├── manifest.json                  # Top-level FORGE run manifest & SHA-256 checksums
+├── validation-evidence.json       # Complete 6-gate + mutation + Docker Oracle evidence logs
+├── metadata/                      # Per-task checksums stored outside Harbor task roots
+│   └── TASK-001.manifest.json
 └── tasks/
-    ├── template-voucher/          # Easy  · business_rules
-    ├── template-cancellation/     # Medium · state_management
-    ├── template-audit/            # Medium · data_integrity
-    ├── template-webhook/          # Hard  · integration
-    └── template-search/           # Easy  · querying
-        ├── manifest.json          # Per-task Harbor v1 manifest + SHA-256 checksums
-        ├── task.json              # Frozen specification & acceptance criteria
-        ├── reference.patch        # Real unified git patch
-        ├── reference-solution.js  # Gold reference implementation
-        └── tests.js               # Independent executable test suite
+    ├── TASK-001/                  # Strictly the 5 Harbor 0.25.x components:
+    │   ├── instruction.md         # Complete requirement & public API spec (only file visible to evaluated AI)
+    │   ├── task.toml              # schema_version = "1.4", repository URL, 40-char base_commit, timeouts
+    │   ├── environment/
+    │   │   └── Dockerfile         # Reproducible container building repo at exact 40-char base_commit
+    │   ├── solution/
+    │   │   ├── solution.patch     # Unified Git patch implementing the reference solution
+    │   │   └── solve.sh           # Harbor OracleAgent entry point applying solution.patch
+    │   └── tests/
+    │       ├── test.sh            # Harbor Verifier running regression + feature tests -> /logs/verifier/reward.txt
+    │       ├── fail_to_pass.json  # SWE-bench-style list of new feature test files
+    │       ├── pass_to_pass.json  # SWE-bench-style list of existing regression test files
+    │       └── test_forge_*.py    # Hidden feature test suite
+    ├── TASK-002/
+    ├── TASK-003/
+    ├── TASK-004/
+    └── TASK-005/
 ```
 
-## 20-Second Jury Pitch
+## Official Harbor 0.25.x Verification Commands
 
-> *"Every exported Harbor bundle is a self-contained, tamper-evident AI evaluation unit: an evaluator checks out our pinned `sourceCommit`, gives only `task.json` to any AI coding model, grades its output with our hidden `tests.js`, and audits `validation-evidence.json` + SHA-256 checksums to verify the task is solvable, regression-safe, and impossible to shortcut."*
+```bash
+# Install Harbor 0.25.x
+pip install "harbor==0.25.*"
+
+# 1. Baseline (nop) Check — leaves repository untouched -> Expected reward: 0.0
+harbor run -p <task_dir> -a nop -k 1 -o /tmp/harbor-out --no-delete -y
+
+# 2. Oracle (oracle) Check — applies solution/solve.sh -> Expected reward: 1.0
+harbor run -p <task_dir> -a oracle -k 1 -o /tmp/harbor-out --no-delete -y
+```
+
+## Reward Semantics (`tests/test.sh` -> `/logs/verifier/reward.txt`)
+
+- **`0.0`:** Written if **any** existing regression test fails, or if feature tests fail to collect/import (e.g. under `-a nop`).
+- **`1.0`:** Written when **all** existing regression tests pass AND **all** new feature tests pass (e.g. under `-a oracle`).
+- **`(0.0, 1.0)`:** Fractional share `(passed_feature_tests / total_feature_tests)` when all regression tests pass and a subset of feature tests pass.

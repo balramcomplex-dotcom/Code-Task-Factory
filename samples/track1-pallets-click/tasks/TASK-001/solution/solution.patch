@@ -1,0 +1,60 @@
+--- /dev/null
++++ b/src/click/forge_fuzzy_choice.py
+@@ -0,0 +1,57 @@
++from __future__ import annotations
++
++import difflib
++import typing as t
++
++from .exceptions import BadParameter
++from .types import Choice
++
++if t.TYPE_CHECKING:
++    from .core import Context
++    from .core import Parameter
++
++
++class FuzzyChoice(Choice):
++    """A choice parameter type that supports fuzzy matching using difflib."""
++
++    def __init__(
++        self,
++        choices: t.Sequence[str] | t.Iterable[str],
++        case_sensitive: bool = True,
++        cutoff: float = 0.6,
++    ) -> None:
++        super().__init__(choices, case_sensitive=case_sensitive)
++        self.cutoff = cutoff
++
++    def convert(
++        self,
++        value: t.Any,
++        param: Parameter | None,
++        ctx: Context | None,
++    ) -> t.Any:
++        try:
++            return super().convert(value, param, ctx)
++        except BadParameter as e:
++            if not isinstance(value, str):
++                raise e
++
++            choices = list(self.choices)
++
++            if not self.case_sensitive:
++                lower_map = {c.lower(): c for c in choices}
++                matches = difflib.get_close_matches(
++                    value.lower(), list(lower_map.keys()), n=1, cutoff=self.cutoff
++                )
++                if matches:
++                    return lower_map[matches[0]]
++            else:
++                matches = difflib.get_close_matches(
++                    value, choices, n=1, cutoff=self.cutoff
++                )
++                if matches:
++                    match = matches[0]
++                    if value != match and value.lower() == match.lower():
++                        raise e
++                    return match
++
++            raise e

@@ -1,36 +1,110 @@
-# FORGE — Coding Task Factory
+# FORGE — Automated Coding Task Factory (Track 1)
 
-This is the expanded local implementation of the imported FORGE blueprint. It contains a five-task mixed-difficulty catalog, persistent factory runs, staged orchestration events, deterministic validation evidence, Harbor-shaped manifests, artifact records and a four-view console.
+**FORGE** is an automated, 7-station state-machine **Coding Task Factory** built for **Track 1** of the Innodata AI Hackathon. Given a clean Track 1 starter repository (`pallets/click`, `colinhacks/zod`, or `open-source-parsers/jsoncpp`) at a pinned 40-character Git commit SHA, FORGE autonomously discovers, specifies, implements, validates (including **mutation testing**), and exports **5 substantively distinct feature-development task packages** strictly adhering to **Harbor `0.25.x`**.
 
-## Run locally
+---
 
-```sh
-cd ~/Downloads/Innodata/Code-Task-Factory
+## Key Capabilities
+
+- **7-Station State-Machine Pipeline (`src/orchestrator.js`):** `01 INTAKE` → `02 DISCOVERY` → `03 SPECIFY` → `04 BUILD` → `05 VALIDATE` → `06 PACKAGE` → `07 EXPORT` with both a **1-command automated CLI** (`npm run factory`) and an **interactive Web Console** (`http://localhost:4173`).
+- **Deterministic Static Repository Profiler (`src/repo-profiler.js`):** Inventories existing public symbols (preventing upstream duplicate features), native build/test toolchains (`pytest`, `vitest`/`zshy`, `cmake`/`ctest`), and test fixtures before invoking any LLM.
+- **Compiler / AST Pre-Validation Gate (`src/syntax-gate.js`):** Blocks malformed `.py`/`.js` files from touching the workspace and resolves missing imports deterministically.
+- **6-Gate Validation Lab + Mutation Testing (`src/validation.js`, `src/oracle.js`):** Isolates every task via `git archive <base_commit>` and proves:
+  1. `baseline_integrity` (clean commit passes existing tests)
+  2. `discrimination_baseline_fail` (feature tests fail without reference patch → `nop = 0.0`)
+  3. `reference_solution_pass` (feature tests pass with reference patch → `oracle = 1.0`)
+  4. `regression_pass` (existing repository suite stays green)
+  5. `mutation_sensitivity` (injected code mutants cause feature tests to fail)
+  6. `harbor_oracle_docker` (isolated non-root `--network none` Docker verification + automatic image cleanup)
+- **Strict Harbor `0.25.x` Output (`src/artifacts.js`):** Each exported task folder contains strictly the 5 Harbor components (`instruction.md`, `task.toml`, `environment/Dockerfile`, `solution/`, `tests/` with `fail_to_pass.json`, `pass_to_pass.json`, and `test.sh` writing `/logs/verifier/reward.txt`).
+
+---
+
+## Prerequisites
+
+- **Node.js** `>= 20` (tested on Node 22)
+- **Docker** running locally
+- **PostgreSQL** `>= 15` (`DATABASE_URL` in `.env`)
+- **Python** `>= 3.10` + **Harbor CLI `0.25.x`**:
+  ```bash
+  pip install "harbor==0.25.*"
+  ```
+- **Git** installed on `PATH`
+
+---
+
+## Quick Start & Setup
+
+```bash
+# 1. Install Node dependencies
+npm install
+
+# 2. Configure environment variables (keep API keys strictly in .env, never in Git)
 cp .env.example .env
-docker compose up -d postgres
-DATABASE_URL=postgres://forge:forge_local_only@localhost:5432/forge_factory npm run db:migrate
+# Edit .env and set GEMINI_LLM_KEY=<your_key> and DATABASE_URL=postgres://forge:forge_local_only@localhost:5432/forge_factory
+
+# 3. Run PostgreSQL schema & contract seed migrations
+npm run db:migrate
+
+# 4. Run unit test suite
 npm test
-npm start
 ```
 
-Open http://localhost:4173 and select **Start factory run**.
+---
 
-## Track 1 mode
+## Running the Task Factory
 
-To run against the competition contract, include `"track":"track1"` in the factory-run request. Track 1 accepts only `pallets/click`, `colinhacks/zod`, or `open-source-parsers/jsoncpp` from GitHub, records the full checked-out commit, requires at least five substantively distinct candidates and five selected tasks, and keeps the existing staged agent pipeline for specification, coding, testing, validation, and packaging. The default local mode remains available for fixture and custom-repository development.
+### Option A: Automated 1-Command CLI (Recommended for Judge Repeatability)
 
-To enable real agent calls, set `GEMINI_LLM_KEY` in `.env`. The run records `gemini-generate-content` and the selected model. Without it, the run records `local-contract` mode explicitly.
+Generates 5 substantively distinct, validated Harbor `0.25.x` tasks end-to-end from a clean Track 1 commit:
 
-## Implemented surfaces
+```bash
+npm run factory -- \
+  --repo https://github.com/pallets/click.git \
+  --commit 08b803cf32ceb2ae6a772c62d5da42757a897d44 \
+  --count 5
+```
 
-- `src/factory.js`: task catalog, repository profile, run persistence, staged execution, validation evidence and Harbor manifests.
-- `server.js`: `/api/v1` factory, repository, task, event and export APIs.
-- `data/runs.json`: durable local run records.
-- `public/`: Factory Overview, Pipeline Monitor, Task Explorer and Validation Laboratory.
-- `test/`: catalog, validation, manifest and baseline tests.
-- `db/`: PostgreSQL schema and seed data for states, transitions, policies, agents, prompts and validation profiles.
-- `docker-compose.yml`: reproducible local PostgreSQL service.
+Other supported Track 1 starter repositories:
+- `https://github.com/pallets/click.git` (`pytest`)
+- `https://github.com/colinhacks/zod.git` (`pnpm` + `vitest`)
+- `https://github.com/open-source-parsers/jsoncpp.git` (`cmake` + `ctest`)
 
-## Deliberate scope
+### Option B: Interactive 7-Station Web Console
 
-This is a runnable local execution plane. It does not claim production-grade container isolation, external LLM calls, PostgreSQL, Redis or a remote Harbor service yet. Those are the next integration seams; the local contracts and evidence model are in place for them.
+```bash
+npm start
+```
+Open [http://localhost:4173](http://localhost:4173) to run in **Auto-Pilot** or **Step-by-Step** mode with live SSE telemetry, per-gate validation logs, and blocker recovery controls.
+
+---
+
+## Grading Tasks with Official Harbor `0.25.x` Commands
+
+Verify any single generated task folder with Harbor's official `nop` and `oracle` passes:
+
+```bash
+# 1. Baseline (nop) Check -> Expected reward: 0.0
+harbor run -p samples/track1-pallets-click/tasks/TASK-001 -a nop -k 1 -o /tmp/harbor-out --no-delete -y
+
+# 2. Reference (oracle) Check -> Expected reward: 1.0
+harbor run -p samples/track1-pallets-click/tasks/TASK-001 -a oracle -k 1 -o /tmp/harbor-out --no-delete -y
+```
+
+Or batch-verify all 5 tasks in a package (and automatically prune exited Harbor containers/images afterward):
+
+```bash
+bash scripts/verify-harbor-package.sh samples/track1-pallets-click
+```
+
+---
+
+## Submission Deliverables Index
+
+| Deliverable | Location |
+| :--- | :--- |
+| **1. Runnable Source Code** | `src/`, `server.js`, `scripts/run-factory.js`, `db/`, `public/` |
+| **2. Sample Outputs (5 Distinct Harbor Tasks)** | `samples/track1-pallets-click/` |
+| **3. Validation & Mutation Evidence** | `samples/track1-pallets-click/validation-evidence.json` & `samples/track1-pallets-click/harbor-verification-log.txt` |
+| **4. Technical Explanation** | [docs/TECHNICAL_EXPLANATION.md](docs/TECHNICAL_EXPLANATION.md) |
+| **5. Walkthrough Demo Guide** | [docs/WALKTHROUGH_DEMO.md](docs/WALKTHROUGH_DEMO.md) |

@@ -1,0 +1,65 @@
+--- /dev/null
++++ b/src/click/forge_menu_group.py
+@@ -0,0 +1,62 @@
++import typing as t
++import click
++
++
++def select_subcommand(ctx: click.Context, commands: t.List[str]) -> str:
++    """Prompt the user to select a subcommand from a list by index or name."""
++    cmd_list = list(commands)
++    
++    click.echo("Available commands:")
++    for idx, name in enumerate(cmd_list, 1):
++        click.echo(f"  {idx}. {name}")
++
++    while True:
++        try:
++            val = click.prompt("Select command", type=str).strip()
++        except (click.Abort, EOFError, KeyboardInterrupt):
++            raise click.Abort()
++
++        if not val:
++            continue
++
++        # Check if input is a valid index
++        if val.isdigit():
++            idx = int(val)
++            if 1 <= idx <= len(cmd_list):
++                return cmd_list[idx - 1]
++
++        # Check if input is a valid command name
++        if val in cmd_list:
++            return val
++
++        click.echo(f"Error: {val!r} is not a valid command or index.")
++
++
++class InteractiveMenuGroup(click.Group):
++    """A Click Group that prompts for a subcommand if none is provided."""
++
++    def __init__(self, *args: t.Any, **kwargs: t.Any) -> None:
++        kwargs.setdefault("invoke_without_command", True)
++        kwargs.setdefault("no_args_is_help", False)
++        super().__init__(*args, **kwargs)
++
++    def invoke(self, ctx: click.Context) -> t.Any:
++        if ctx.invoked_subcommand is None:
++            commands = list(self.commands.keys()) or self.list_commands(ctx)
++            if commands:
++                chosen_subcommand = select_subcommand(ctx, commands)
++                cmd = self.get_command(ctx, chosen_subcommand)
++                if cmd is not None:
++                    ctx.invoked_subcommand = chosen_subcommand
++                    return ctx.invoke(cmd, *ctx.args, **ctx.params)
++
++        return super().invoke(ctx)
++
++    def parse_args(self, ctx: click.Context, args: t.List[str]) -> t.List[str]:
++        try:
++            return super().parse_args(ctx, args)
++        except click.UsageError:
++            if not ctx.invoked_subcommand:
++                ctx.args = args
++                return args
++            raise

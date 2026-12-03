@@ -40,6 +40,10 @@ async function runHarborOracle(repository, runId, { ignoreTestFiles = [] } = {})
     return { status: 'PASS', image, command: `docker ${runArgs.join(' ')}`, exitCode: 0, stdout: result.stdout, stderr: result.stderr, durationMs: Date.now() - started };
   } catch (error) {
     return { status: 'FAIL', image, command: 'docker build/run', exitCode: typeof error.code === 'number' ? error.code : 1, stdout: error.stdout || '', stderr: error.stderr || error.message, durationMs: Date.now() - started };
+  } finally {
+    // Immediately remove the per-run oracle image and dangling layers so runs never accumulate multi-GB Docker images
+    await exec('docker', ['image', 'rm', '--force', image], { cwd: root, timeout: 30000 }).catch(() => {});
+    await exec('docker', ['image', 'prune', '--force'], { cwd: root, timeout: 30000 }).catch(() => {});
   }
 }
 

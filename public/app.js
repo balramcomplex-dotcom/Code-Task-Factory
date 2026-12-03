@@ -1046,7 +1046,7 @@ function renderPackage(run) {
             <span class="pill pass">Checksum: ${escapeHtml(String(pkg.checksum || '').slice(0, 24))}…</span>
             <span class="pill">${(pkg.taskPackages || []).length} task bundles</span>
           </div>
-          <pre class="code-box">${escapeHtml(pkg.path)}\n├── manifest.json\n├── validation-evidence.json\n└── tasks/\n${(pkg.taskPackages || []).map(tp => `    └── ${tp.taskId}/ (${(tp.files || []).length} files + manifest.json)`).join('\n')}</pre>
+          <pre class="code-box">${escapeHtml(pkg.path)}\n├── manifest.json\n├── validation-evidence.json\n├── metadata/\n└── tasks/\n${(pkg.taskPackages || []).map(tp => `    └── ${tp.taskId}/ (instruction.md, task.toml, environment/, solution/, tests/)`).join('\n')}</pre>
         </section>
         <section class="card">
           <span class="card-kicker">TASK BUNDLES</span>
@@ -1298,16 +1298,35 @@ function renderStageCanvas() {
   const canvas = $('#stageCanvas');
   const run = state.creatingNew ? null : state.run;
   const station = activeStationId();
+  const viewKey = `${run?.id || 'new'}:${station}`;
 
-  if (!run || station === 'INTAKE') canvas.innerHTML = renderIntake(run);
-  else if (station === 'DISCOVERY') canvas.innerHTML = renderDiscovery(run);
-  else if (station === 'SPECIFY') canvas.innerHTML = renderSpecify(run);
-  else if (station === 'BUILD') canvas.innerHTML = renderBuild(run);
-  else if (station === 'VALIDATE') canvas.innerHTML = renderValidate(run);
-  else if (station === 'PACKAGE') canvas.innerHTML = renderPackage(run);
-  else canvas.innerHTML = renderExport(run);
+  let nextHtml = '';
+  if (!run || station === 'INTAKE') nextHtml = renderIntake(run);
+  else if (station === 'DISCOVERY') nextHtml = renderDiscovery(run);
+  else if (station === 'SPECIFY') nextHtml = renderSpecify(run);
+  else if (station === 'BUILD') nextHtml = renderBuild(run);
+  else if (station === 'VALIDATE') nextHtml = renderValidate(run);
+  else if (station === 'PACKAGE') nextHtml = renderPackage(run);
+  else nextHtml = renderExport(run);
+
+  // Skip DOM replacement when nothing changed on the active station (prevents scroll jump & selection loss during polling)
+  if (canvas._lastViewKey === viewKey && canvas._lastRenderedHtml === nextHtml) return;
+
+  const sameView = canvas._lastViewKey === viewKey;
+  const prevCanvasScroll = sameView ? canvas.scrollTop : 0;
+  const prevWinScrollX = sameView ? window.scrollX : 0;
+  const prevWinScrollY = sameView ? window.scrollY : 0;
+
+  canvas.innerHTML = nextHtml;
+  canvas._lastViewKey = viewKey;
+  canvas._lastRenderedHtml = nextHtml;
 
   bindStageEvents();
+
+  if (sameView) {
+    canvas.scrollTop = prevCanvasScroll;
+    if (prevWinScrollY > 0) window.scrollTo(prevWinScrollX, prevWinScrollY);
+  }
 }
 
 function renderStageFooter() {
@@ -1577,7 +1596,7 @@ function renderAlertModal() {
   });
   root.querySelector('#recoveryProvider')?.addEventListener('change', event => {
     const provider = event.target.value;
-    const defaults = { 'local-contract': 'local-deterministic', ollama: 'qwen2.5-coder:7b', gemini: 'gemini-2.5-flash' };
+    const defaults = { 'local-contract': 'local-deterministic', ollama: 'qwen2.5-coder:7b', gemini: state.providers?.gemini?.model || 'gemini-3.5-flash' };
     state.recoveryLlm = { ...state.recoveryLlm, provider, model: defaults[provider] || state.recoveryLlm.model };
     renderAlertModal();
   });
@@ -1826,7 +1845,7 @@ function bindStageEvents() {
   $('#inProvider')?.addEventListener('change', e => {
     const prov = e.target.value;
     state.intakeForm.provider = prov;
-    state.intakeForm.model = prov === 'gemini' ? 'gemini-2.5-flash' : prov === 'ollama' ? 'qwen2.5-coder:7b' : 'local-deterministic';
+    state.intakeForm.model = prov === 'gemini' ? (state.providers?.gemini?.model || 'gemini-3.5-flash') : prov === 'ollama' ? (state.providers?.ollama?.model || 'qwen2.5-coder:7b') : 'local-deterministic';
     renderTopbar();
     renderStageCanvas();
   });

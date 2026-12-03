@@ -1,0 +1,83 @@
+--- /dev/null
++++ b/src/click/forge_progressbar_eta.py
+@@ -0,0 +1,80 @@
++import time
++import typing as t
++from click._termui_impl import ProgressBar
++
++class ForgeProgressBar(ProgressBar):
++    def __init__(
++        self,
++        iterable: t.Optional[t.Iterable] = None,
++        length: t.Optional[int] = None,
++        fill: str = "#",
++        empty_char: str = "-",
++        bar_template: str = "%(bar)s | %(info)s",
++        show_eta: bool = True,
++        show_percent: t.Optional[bool] = True,
++        show_pos: bool = False,
++        item_show_func: t.Optional[t.Callable[[t.Any], t.Optional[str]]] = None,
++        show_speed: bool = True,
++        **kwargs: t.Any,
++    ) -> None:
++        # The base ProgressBar in click._termui_impl uses 'fill_char' instead of 'fill'
++        # and 'empty_char' is supported. We map 'fill' to 'fill_char'.
++        super().__init__(
++            iterable=iterable,
++            length=length,
++            fill_char=fill,
++            empty_char=empty_char,
++            bar_template=bar_template,
++            show_eta=show_eta,
++            show_percent=show_percent,
++            show_pos=show_pos,
++            item_show_func=item_show_func,
++            **kwargs,
++        )
++        self.show_speed = show_speed
++
++    def format_speed(self) -> str:
++        now = time.time()
++        if self.start is None or now <= self.start or self.pos <= 0:
++            return "0.00 it/s"
++
++        dt = now - self.start
++        speed = self.pos / dt
++
++        if speed >= 1024 * 1024:
++            return f"{speed / (1024 * 1024):.2f} MB/s"
++        elif speed >= 1024:
++            return f"{speed / 1024:.2f} kB/s"
++        else:
++            return f"{speed:.2f} it/s"
++
++    def format_eta(self) -> str:
++        if self.start is None or self.length is None or self.pos <= 0:
++            return ""
++
++        now = time.time()
++        dt = now - self.start
++        if dt <= 0:
++            return ""
++
++        speed = self.pos / dt
++        if speed <= 0:
++            return ""
++
++        remaining = self.length - self.pos
++        eta = remaining / speed
++        return f"{int(eta)}s"
++
++    def format_progress_line(self) -> str:
++        # Override to inject speed into the info section if needed
++        # However, the base class uses bar_template. 
++        # We rely on the base implementation but can extend the info string.
++        line = super().format_progress_line()
++        if self.show_speed:
++            speed_str = self.format_speed()
++            if " | " in line:
++                line = line.replace(" | ", f" | {speed_str} | ", 1)
++        return line
++
++def forge_progressbar(iterable: t.Optional[t.Iterable] = None, length: t.Optional[int] = None, **kwargs: t.Any) -> ForgeProgressBar:
++    return ForgeProgressBar(iterable=iterable, length=length, **kwargs)
