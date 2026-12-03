@@ -91,7 +91,7 @@ async function callGemini(prompt, input, config, signal) {
     maxOutputTokens,
     ...(selected.model.includes('2.5') && thinkingBudget >= 0
       ? { thinkingConfig: { thinkingBudget } }
-      : /gemini-3/i.test(selected.model)
+      : /gemini-(3|4)/i.test(selected.model)
         ? { thinkingConfig: { thinkingLevel: 'LOW' } }
         : {})
   };

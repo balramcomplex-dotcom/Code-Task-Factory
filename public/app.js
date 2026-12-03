@@ -537,7 +537,13 @@ function renderIntake(run) {
         </div>
         <div class="field">
           <label for="inModel">Model</label>
-          <input id="inModel" value="${escapeHtml(f.model)}">
+          <input id="inModel" list="${f.provider === 'gemini' ? 'geminiModelList' : ''}" value="${escapeHtml(f.model)}">
+          ${f.provider === 'gemini' ? `<datalist id="geminiModelList">
+            <option value="gemini-4-neon">Gemini 4 Neon</option>
+            <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash Lite</option>
+            <option value="gemini-3.5-flash">Gemini 3.5 Flash</option>
+            <option value="gemini-3-flash-preview">Gemini 3 Flash Preview</option>
+          </datalist>` : ''}
         </div>
         <div class="field">
           <label for="inEndpoint">Ollama Endpoint</label>
@@ -1538,7 +1544,13 @@ function renderAlertModal() {
             <option value="ollama" ${recoveryLlm.provider === 'ollama' ? 'selected' : ''}>Ollama</option>
             <option value="gemini" ${recoveryLlm.provider === 'gemini' ? 'selected' : ''}>Gemini</option>
           </select>
-          <input id="recoveryModel" value="${escapeHtml(recoveryLlm.model || '')}" placeholder="model name" title="Model">
+          <input id="recoveryModel" list="${recoveryLlm.provider === 'gemini' ? 'recoveryGeminiModelList' : ''}" value="${escapeHtml(recoveryLlm.model || '')}" placeholder="model name" title="Model">
+          ${recoveryLlm.provider === 'gemini' ? `<datalist id="recoveryGeminiModelList">
+            <option value="gemini-4-neon">Gemini 4 Neon</option>
+            <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash Lite</option>
+            <option value="gemini-3.5-flash">Gemini 3.5 Flash</option>
+            <option value="gemini-3-flash-preview">Gemini 3 Flash Preview</option>
+          </datalist>` : ''}
           ${recoveryLlm.provider === 'gemini' ? `<input id="recoveryApiKey" type="password" value="${escapeHtml(state.sessionApiKey || '')}" placeholder="Gemini API key" title="Gemini API key">` : ''}
           <span class="recovery-engine-help">Used for retry, repair, and restart</span>
         </div>
