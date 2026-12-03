@@ -4,6 +4,29 @@
 
 ---
 
+## Architecture Overview
+
+<table>
+  <tr>
+    <td width="70%" valign="top">
+      <a href="docs/FORGE-State-Machine.svg">
+        <img src="docs/FORGE-State-Machine.png" alt="FORGE 7-Station State Machine" width="100%" />
+      </a>
+    </td>
+    <td width="30%" valign="top">
+      <a href="docs/FORGE-Control-Plane-Strip.svg">
+        <img src="docs/FORGE-Control-Plane-Strip.png" alt="FORGE Control Plane & Orchestrator Stack" width="100%" />
+      </a>
+    </td>
+  </tr>
+  <tr>
+    <td align="center"><sub><strong>7-Station State Machine</strong> (<a href="docs/FORGE-State-Machine.svg">SVG</a> · <a href="docs/FORGE-State-Machine.png">PNG</a>)</sub></td>
+    <td align="center"><sub><strong>Control Plane &amp; Orchestrator</strong> (<a href="docs/FORGE-Control-Plane-Strip.svg">SVG</a> · <a href="docs/FORGE-Control-Plane-Strip.png">PNG</a>)</sub></td>
+  </tr>
+</table>
+
+---
+
 ## Key Capabilities
 
 - **7-Station State-Machine Pipeline (`src/orchestrator.js`):** `01 INTAKE` → `02 DISCOVERY` → `03 SPECIFY` → `04 BUILD` → `05 VALIDATE` → `06 PACKAGE` → `07 EXPORT` with both a **1-command automated CLI** (`npm run factory`) and an **interactive Web Console** (`http://localhost:4173`).
