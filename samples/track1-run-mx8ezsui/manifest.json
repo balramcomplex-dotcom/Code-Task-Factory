@@ -1,0 +1,41 @@
+{
+  "format": "harbor",
+  "harborVersion": "0.25.x",
+  "runId": "run-mx8ezsui",
+  "sourceCommit": "08b803cf32ceb2ae6a772c62d5da42757a897d44",
+  "validationProfile": "strict",
+  "tasks": [
+    {
+      "taskId": "TASK-001",
+      "title": "Add JSON Output Formatter and Serialization Support",
+      "difficulty": "medium",
+      "status": "VALIDATED",
+      "packagePath": "tasks/TASK-001",
+      "manifestChecksum": "sha256:f3e55c73f324355607267f4f9bede82d0ce0593642ea5964b16f98d255f0cbdf"
+    },
+    {
+      "taskId": "TASK-003",
+      "title": "Add Interactive Menu Prompt Type for Choices",
+      "difficulty": "hard",
+      "status": "VALIDATED",
+      "packagePath": "tasks/TASK-003",
+      "manifestChecksum": "sha256:130327ddb6abe53ef964915f1d7c6e787730472748c61bcf12aa2665abdc3cea"
+    },
+    {
+      "taskId": "TASK-004",
+      "title": "Add Rate-Limited and Debounced Progress Bar Wrapper",
+      "difficulty": "easy",
+      "status": "VALIDATED",
+      "packagePath": "tasks/TASK-004",
+      "manifestChecksum": "sha256:f666d83ad4966788eb36de9ad7461dc77127e5b75ff7b70ef5b6d1542744dea5"
+    },
+    {
+      "taskId": "TASK-005",
+      "title": "Add Command Execution Hooks (Before/After Call)",
+      "difficulty": "medium",
+      "status": "VALIDATED",
+      "packagePath": "tasks/TASK-005",
+      "manifestChecksum": "sha256:4e2c972767968b1eea210948514468e27c9683328d54f87c09b1f6de025d25de"
+    }
+  ]
+}

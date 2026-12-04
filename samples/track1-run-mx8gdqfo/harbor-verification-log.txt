@@ -1,0 +1,246 @@
+=== FORGE Harbor 0.25.x Grading Matrix ===
+Package : data/packages/run-mx8gdqfo
+Harbor  : 0.25.0
+Output  : /tmp/forge-harbor-grading
+
+--- [TASK-001] Pass 1/2: Baseline (nop) ---
+  1/1 Mean: 0.000 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 0:00:07 0:00:00
+
+adhoc • nop
+┏━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━┓
+┃ Trials ┃ Exceptions ┃  Mean ┃
+┡━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━┩
+│      1 │          0 │ 0.000 │
+└────────┴────────────┴───────┘
+
+┏━━━━━━━━┳━━━━━━━┓
+┃ Reward ┃ Count ┃
+┡━━━━━━━━╇━━━━━━━┩
+│ 0.0    │     1 │
+└────────┴───────┘
+
+Job Info
+Total runtime: 7s
+Results written to /tmp/forge-harbor-grading/TASK-001-nop/2026-12-04__09-34-09/result.json
+Inspect results by running `harbor view /tmp/forge-harbor-grading/TASK-001-nop`
+Share results by running `harbor upload /tmp/forge-harbor-grading/TASK-001-nop/2026-12-04__09-34-09`
+
+  -> nop reward: 0.0 (expected 0.0)
+--- [TASK-001] Pass 2/2: Reference (oracle) ---
+  1/1 Mean: 1.000 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 0:00:07 0:00:00
+
+adhoc • oracle
+┏━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━┓
+┃ Trials ┃ Exceptions ┃  Mean ┃
+┡━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━┩
+│      1 │          0 │ 1.000 │
+└────────┴────────────┴───────┘
+
+┏━━━━━━━━┳━━━━━━━┓
+┃ Reward ┃ Count ┃
+┡━━━━━━━━╇━━━━━━━┩
+│ 1.0    │     1 │
+└────────┴───────┘
+
+Job Info
+Total runtime: 7s
+Results written to /tmp/forge-harbor-grading/TASK-001-oracle/2026-12-04__09-34-20/result.json
+Inspect results by running `harbor view /tmp/forge-harbor-grading/TASK-001-oracle`
+Share results by running `harbor upload /tmp/forge-harbor-grading/TASK-001-oracle/2026-12-04__09-34-20`
+
+  -> oracle reward: 1.0 (expected 1.0)
+  [PASS] TASK-001 verified (nop=0.0, oracle=1.0)
+
+--- [TASK-002] Pass 1/2: Baseline (nop) ---
+  1/1 Mean: 0.000 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 0:00:07 0:00:00
+
+adhoc • nop
+┏━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━┓
+┃ Trials ┃ Exceptions ┃  Mean ┃
+┡━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━┩
+│      1 │          0 │ 0.000 │
+└────────┴────────────┴───────┘
+
+┏━━━━━━━━┳━━━━━━━┓
+┃ Reward ┃ Count ┃
+┡━━━━━━━━╇━━━━━━━┩
+│ 0.0    │     1 │
+└────────┴───────┘
+
+Job Info
+Total runtime: 7s
+Results written to /tmp/forge-harbor-grading/TASK-002-nop/2026-12-04__09-34-30/result.json
+Inspect results by running `harbor view /tmp/forge-harbor-grading/TASK-002-nop`
+Share results by running `harbor upload /tmp/forge-harbor-grading/TASK-002-nop/2026-12-04__09-34-30`
+
+  -> nop reward: 0.0 (expected 0.0)
+--- [TASK-002] Pass 2/2: Reference (oracle) ---
+  1/1 Mean: 1.000 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 0:00:07 0:00:00
+
+adhoc • oracle
+┏━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━┓
+┃ Trials ┃ Exceptions ┃  Mean ┃
+┡━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━┩
+│      1 │          0 │ 1.000 │
+└────────┴────────────┴───────┘
+
+┏━━━━━━━━┳━━━━━━━┓
+┃ Reward ┃ Count ┃
+┡━━━━━━━━╇━━━━━━━┩
+│ 1.0    │     1 │
+└────────┴───────┘
+
+Job Info
+Total runtime: 7s
+Results written to /tmp/forge-harbor-grading/TASK-002-oracle/2026-12-04__09-34-40/result.json
+Inspect results by running `harbor view /tmp/forge-harbor-grading/TASK-002-oracle`
+Share results by running `harbor upload /tmp/forge-harbor-grading/TASK-002-oracle/2026-12-04__09-34-40`
+
+  -> oracle reward: 1.0 (expected 1.0)
+  [PASS] TASK-002 verified (nop=0.0, oracle=1.0)
+
+--- [TASK-003] Pass 1/2: Baseline (nop) ---
+  1/1 Mean: 0.000 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 0:00:07 0:00:00
+
+adhoc • nop
+┏━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━┓
+┃ Trials ┃ Exceptions ┃  Mean ┃
+┡━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━┩
+│      1 │          0 │ 0.000 │
+└────────┴────────────┴───────┘
+
+┏━━━━━━━━┳━━━━━━━┓
+┃ Reward ┃ Count ┃
+┡━━━━━━━━╇━━━━━━━┩
+│ 0.0    │     1 │
+└────────┴───────┘
+
+Job Info
+Total runtime: 7s
+Results written to /tmp/forge-harbor-grading/TASK-003-nop/2026-12-04__09-34-49/result.json
+Inspect results by running `harbor view /tmp/forge-harbor-grading/TASK-003-nop`
+Share results by running `harbor upload /tmp/forge-harbor-grading/TASK-003-nop/2026-12-04__09-34-49`
+
+  -> nop reward: 0.0 (expected 0.0)
+--- [TASK-003] Pass 2/2: Reference (oracle) ---
+  1/1 Mean: 1.000 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 0:00:07 0:00:00
+
+adhoc • oracle
+┏━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━┓
+┃ Trials ┃ Exceptions ┃  Mean ┃
+┡━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━┩
+│      1 │          0 │ 1.000 │
+└────────┴────────────┴───────┘
+
+┏━━━━━━━━┳━━━━━━━┓
+┃ Reward ┃ Count ┃
+┡━━━━━━━━╇━━━━━━━┩
+│ 1.0    │     1 │
+└────────┴───────┘
+
+Job Info
+Total runtime: 7s
+Results written to /tmp/forge-harbor-grading/TASK-003-oracle/2026-12-04__09-34-59/result.json
+Inspect results by running `harbor view /tmp/forge-harbor-grading/TASK-003-oracle`
+Share results by running `harbor upload /tmp/forge-harbor-grading/TASK-003-oracle/2026-12-04__09-34-59`
+
+  -> oracle reward: 1.0 (expected 1.0)
+  [PASS] TASK-003 verified (nop=0.0, oracle=1.0)
+
+--- [TASK-004] Pass 1/2: Baseline (nop) ---
+  1/1 Mean: 0.000 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 0:00:07 0:00:00
+
+adhoc • nop
+┏━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━┓
+┃ Trials ┃ Exceptions ┃  Mean ┃
+┡━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━┩
+│      1 │          0 │ 0.000 │
+└────────┴────────────┴───────┘
+
+┏━━━━━━━━┳━━━━━━━┓
+┃ Reward ┃ Count ┃
+┡━━━━━━━━╇━━━━━━━┩
+│ 0.0    │     1 │
+└────────┴───────┘
+
+Job Info
+Total runtime: 7s
+Results written to /tmp/forge-harbor-grading/TASK-004-nop/2026-12-04__09-35-09/result.json
+Inspect results by running `harbor view /tmp/forge-harbor-grading/TASK-004-nop`
+Share results by running `harbor upload /tmp/forge-harbor-grading/TASK-004-nop/2026-12-04__09-35-09`
+
+  -> nop reward: 0.0 (expected 0.0)
+--- [TASK-004] Pass 2/2: Reference (oracle) ---
+  1/1 Mean: 1.000 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 0:00:07 0:00:00
+
+adhoc • oracle
+┏━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━┓
+┃ Trials ┃ Exceptions ┃  Mean ┃
+┡━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━┩
+│      1 │          0 │ 1.000 │
+└────────┴────────────┴───────┘
+
+┏━━━━━━━━┳━━━━━━━┓
+┃ Reward ┃ Count ┃
+┡━━━━━━━━╇━━━━━━━┩
+│ 1.0    │     1 │
+└────────┴───────┘
+
+Job Info
+Total runtime: 7s
+Results written to /tmp/forge-harbor-grading/TASK-004-oracle/2026-12-04__09-35-19/result.json
+Inspect results by running `harbor view /tmp/forge-harbor-grading/TASK-004-oracle`
+Share results by running `harbor upload /tmp/forge-harbor-grading/TASK-004-oracle/2026-12-04__09-35-19`
+
+  -> oracle reward: 1.0 (expected 1.0)
+  [PASS] TASK-004 verified (nop=0.0, oracle=1.0)
+
+--- [TASK-005] Pass 1/2: Baseline (nop) ---
+  1/1 Mean: 0.000 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 0:00:07 0:00:00
+
+adhoc • nop
+┏━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━┓
+┃ Trials ┃ Exceptions ┃  Mean ┃
+┡━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━┩
+│      1 │          0 │ 0.000 │
+└────────┴────────────┴───────┘
+
+┏━━━━━━━━┳━━━━━━━┓
+┃ Reward ┃ Count ┃
+┡━━━━━━━━╇━━━━━━━┩
+│ 0.0    │     1 │
+└────────┴───────┘
+
+Job Info
+Total runtime: 7s
+Results written to /tmp/forge-harbor-grading/TASK-005-nop/2026-12-04__09-35-29/result.json
+Inspect results by running `harbor view /tmp/forge-harbor-grading/TASK-005-nop`
+Share results by running `harbor upload /tmp/forge-harbor-grading/TASK-005-nop/2026-12-04__09-35-29`
+
+  -> nop reward: 0.0 (expected 0.0)
+--- [TASK-005] Pass 2/2: Reference (oracle) ---
+  1/1 Mean: 1.000 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 0:00:07 0:00:00
+
+adhoc • oracle
+┏━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━┓
+┃ Trials ┃ Exceptions ┃  Mean ┃
+┡━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━┩
+│      1 │          0 │ 1.000 │
+└────────┴────────────┴───────┘
+
+┏━━━━━━━━┳━━━━━━━┓
+┃ Reward ┃ Count ┃
+┡━━━━━━━━╇━━━━━━━┩
+│ 1.0    │     1 │
+└────────┴───────┘
+
+Job Info
+Total runtime: 7s
+Results written to /tmp/forge-harbor-grading/TASK-005-oracle/2026-12-04__09-35-38/result.json
+Inspect results by running `harbor view /tmp/forge-harbor-grading/TASK-005-oracle`
+Share results by running `harbor upload /tmp/forge-harbor-grading/TASK-005-oracle/2026-12-04__09-35-38`
+
+  -> oracle reward: 1.0 (expected 1.0)
+  [PASS] TASK-005 verified (nop=0.0, oracle=1.0)
+
+=== Summary: 5/5 tasks passed Harbor nop (0.0) + oracle (1.0) ===

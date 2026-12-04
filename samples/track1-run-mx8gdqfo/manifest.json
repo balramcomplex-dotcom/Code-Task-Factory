@@ -1,0 +1,49 @@
+{
+  "format": "harbor",
+  "harborVersion": "0.25.x",
+  "runId": "run-mx8gdqfo",
+  "sourceCommit": "08b803cf32ceb2ae6a772c62d5da42757a897d44",
+  "validationProfile": "strict",
+  "tasks": [
+    {
+      "taskId": "TASK-001",
+      "title": "Add JsonParamType for parsing JSON command line option values",
+      "difficulty": "medium",
+      "status": "ACCEPTED",
+      "packagePath": "tasks/TASK-001",
+      "manifestChecksum": "sha256:c80b2e5c24f34ab34651a54e7e52afa2d225c0fcc9a7f20053aba4316229e925"
+    },
+    {
+      "taskId": "TASK-002",
+      "title": "Add RegexOption validation constraint decorator",
+      "difficulty": "easy",
+      "status": "ACCEPTED",
+      "packagePath": "tasks/TASK-002",
+      "manifestChecksum": "sha256:ddebe786b474712b18c8f8934bb2b8800dbc6e31018056eb48c426c38b684680"
+    },
+    {
+      "taskId": "TASK-003",
+      "title": "Add Spinner terminal UI utility",
+      "difficulty": "medium",
+      "status": "ACCEPTED",
+      "packagePath": "tasks/TASK-003",
+      "manifestChecksum": "sha256:3d1608edc2c301dd7defefcbc2755d2bba401ad2b9f63440da39057fe3cf1a15"
+    },
+    {
+      "taskId": "TASK-004",
+      "title": "Add Environment File Support to Context",
+      "difficulty": "hard",
+      "status": "ACCEPTED",
+      "packagePath": "tasks/TASK-004",
+      "manifestChecksum": "sha256:9eab138df7ea533fba09ce6c7515e932a0a52855daf728c3c8d5920e678c5520"
+    },
+    {
+      "taskId": "TASK-005",
+      "title": "Add Markdown Help Formatter Extension",
+      "difficulty": "medium",
+      "status": "ACCEPTED",
+      "packagePath": "tasks/TASK-005",
+      "manifestChecksum": "sha256:0e9347f524d4c640f6b0e3ed5892f1c8832b4997ebbcb7125bf16b3581402e0d"
+    }
+  ]
+}

@@ -1,0 +1,41 @@
+--- /dev/null
++++ b/src/click/forge_hooks.py
+@@ -0,0 +1,38 @@
++from __future__ import annotations
++
++import typing as t
++from click.core import Command, Group, Context
++
++class HookCommand(Command):
++    def __init__(self, *args: t.Any, **kwargs: t.Any) -> None:
++        super().__init__(*args, **kwargs)
++        self.before_invoke: t.Callable[[Context], t.Any] | None = None
++        self.after_invoke: t.Callable[[Context], t.Any] | None = None
++
++    def invoke(self, ctx: Context) -> t.Any:
++        if self.before_invoke is not None:
++            self.before_invoke(ctx)
++        
++        try:
++            rv = super().invoke(ctx)
++        finally:
++            if self.after_invoke is not None:
++                self.after_invoke(ctx)
++        return rv
++
++class HookGroup(Group):
++    def __init__(self, *args: t.Any, **kwargs: t.Any) -> None:
++        super().__init__(*args, **kwargs)
++        self.before_invoke: t.Callable[[Context], t.Any] | None = None
++        self.after_invoke: t.Callable[[Context], t.Any] | None = None
++
++    def invoke(self, ctx: Context) -> t.Any:
++        if self.before_invoke is not None:
++            self.before_invoke(ctx)
++        
++        try:
++            rv = super().invoke(ctx)
++        finally:
++            if self.after_invoke is not None:
++                self.after_invoke(ctx)
++        return rv

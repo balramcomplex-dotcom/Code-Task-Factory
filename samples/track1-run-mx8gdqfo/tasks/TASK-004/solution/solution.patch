@@ -1,0 +1,39 @@
+--- /dev/null
++++ b/src/click/forge_env_support.py
+@@ -0,0 +1,36 @@
++import os
++
++
++def load_env_file(filepath: str) -> dict[str, str]:
++    result = {}
++    if not os.path.exists(filepath):
++        return result
++    with open(filepath, "r", encoding="utf-8") as f:
++        for line in f:
++            line = line.strip()
++            if not line or line.startswith("#"):
++                continue
++            if "=" not in line:
++                continue
++            key, val = line.split("=", 1)
++            key = key.strip()
++            val = val.strip()
++            if (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):
++                val = val[1:-1]
++            result[key] = val
++    return result
++
++
++class EnvContextMixin:
++    def __init__(self, *args, env_file=None, **kwargs):
++        super().__init__(*args, **kwargs)
++        self.env_file_values = {}
++        if env_file:
++            self.env_file_values = load_env_file(env_file)
++
++    def lookup_default(self, name):
++        if name in self.env_file_values:
++            return self.env_file_values[name]
++        if hasattr(super(), "lookup_default"):
++            return super().lookup_default(name)
++        return None

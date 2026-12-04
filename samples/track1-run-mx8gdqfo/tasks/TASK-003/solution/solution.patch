@@ -1,0 +1,48 @@
+--- /dev/null
++++ b/src/click/forge_spinner.py
+@@ -0,0 +1,45 @@
++import sys
++import time
++import typing
++import threading
++
++class Spinner:
++    def __init__(self, text: str = "", file: typing.Optional[typing.IO[str]] = None, interval: float = 0.1):
++        self.text = text
++        self.file = file if file is not None else sys.stderr
++        self.interval = interval
++        self._frames = ["-", "\\", "|", "/"]
++        self._running = False
++        self._thread: typing.Optional[threading.Thread] = None
++        self._lock = threading.Lock()
++
++    def _spin(self) -> None:
++        i = 0
++        while self._running:
++            with self._lock:
++                frame = self._frames[i % len(self._frames)]
++                text = self.text
++            self.file.write(f"\r{frame} {text}")
++            self.file.flush()
++            i += 1
++            time.sleep(self.interval)
++
++    def __enter__(self) -> "Spinner":
++        self._running = True
++        self._thread = threading.Thread(target=self._spin)
++        self._thread.daemon = True
++        self._thread.start()
++        return self
++
++    def __exit__(self, exc_type: typing.Any, exc_val: typing.Any, exc_tb: typing.Any) -> None:
++        self._running = False
++        if self._thread is not None:
++            self._thread.join()
++        with self._lock:
++            # Clear line
++            self.file.write("\r\033[K")
++            self.file.flush()
++
++    def update(self, text: str) -> None:
++        with self._lock:
++            self.text = text

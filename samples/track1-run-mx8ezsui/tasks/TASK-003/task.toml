@@ -1,0 +1,23 @@
+schema_version = "1.4"
+
+[metadata]
+task_id = "TASK-003"
+title = "Add Interactive Menu Prompt Type for Choices"
+difficulty = "hard"
+category = "Terminal UI"
+repository = "https://github.com/pallets/click.git"
+base_commit = "08b803cf32ceb2ae6a772c62d5da42757a897d44"
+language = "python"
+license = "BSD-3-Clause / MIT"
+
+[verifier]
+timeout_sec = 600.0
+
+[agent]
+timeout_sec = 900.0
+
+[environment]
+build_timeout_sec = 600.0
+cpus = 2
+memory_mb = 2048
+workdir = "/workspace"

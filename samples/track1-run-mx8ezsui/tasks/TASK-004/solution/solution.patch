@@ -1,0 +1,66 @@
+--- /dev/null
++++ b/src/click/forge_progressbar.py
+@@ -0,0 +1,63 @@
++import time
++import click
++
++class ThrottledProgressBar:
++    def __init__(self, *args, min_iters=None, min_interval=None, **kwargs):
++        self._bar = click.progressbar(*args, **kwargs)
++        self.min_iters = min_iters
++        self.min_interval = min_interval
++        self._last_update_time = 0.0
++        self._iters_since_update = 0
++
++    @property
++    def pos(self):
++        return self._bar.pos
++
++    @property
++    def length(self):
++        return self._bar.length
++
++    @property
++    def is_hidden(self):
++        return getattr(self._bar, "is_hidden", getattr(self._bar, "hidden", False))
++
++    @property
++    def file(self):
++        return self._bar.file
++
++    def update(self, n_steps, **kwargs):
++        self._bar.pos += n_steps
++        self._iters_since_update += n_steps
++        now = time.time()
++
++        should_update = False
++        if self.min_interval is not None:
++            if now - self._last_update_time >= self.min_interval:
++                should_update = True
++        if self.min_iters is not None:
++            if self._iters_since_update >= self.min_iters:
++                should_update = True
++
++        if self.min_interval is None and self.min_iters is None:
++            should_update = True
++
++        if should_update or self._bar.pos >= self._bar.length:
++            self._last_update_time = now
++            self._iters_since_update = 0
++            self._bar.update(0, **kwargs)
++        else:
++            if self.is_hidden:
++                return
++            if self.file is not None:
++                self._bar.render_progress()
++
++    def __enter__(self):
++        self._bar.__enter__()
++        return self
++
++    def __exit__(self, exc_type, exc_value, tb):
++        return self._bar.__exit__(exc_type, exc_value, tb)
++
++    def __iter__(self):
++        for x in self._bar:
++            yield x

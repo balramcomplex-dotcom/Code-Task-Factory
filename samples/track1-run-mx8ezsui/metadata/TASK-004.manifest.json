@@ -1,0 +1,53 @@
+{
+  "schemaVersion": "harbor.task/v1",
+  "harborVersion": "0.25.x",
+  "taskId": "TASK-004",
+  "sourceCommit": "08b803cf32ceb2ae6a772c62d5da42757a897d44",
+  "files": [
+    {
+      "kind": "harbor-instruction",
+      "path": "/Users/aaravaadi/Downloads/Innodata/Code-Task-Factory/data/packages/run-mx8ezsui/tasks/TASK-004/instruction.md",
+      "checksum": "sha256:ae2879c40d18a366108eafbbac618c791cbf41a4d50146b215039870d5c81778"
+    },
+    {
+      "kind": "harbor-toml",
+      "path": "/Users/aaravaadi/Downloads/Innodata/Code-Task-Factory/data/packages/run-mx8ezsui/tasks/TASK-004/task.toml",
+      "checksum": "sha256:ceab11e1e81da34e155332be1bf8fc50e6cf4c6f7a9195be52d498d21588542b"
+    },
+    {
+      "kind": "harbor-dockerfile",
+      "path": "/Users/aaravaadi/Downloads/Innodata/Code-Task-Factory/data/packages/run-mx8ezsui/tasks/TASK-004/environment/Dockerfile",
+      "checksum": "sha256:460ae93501dd71fc0b5e6334020133d8d48ca3d8fb558ce7cf29b30e2cb7962d"
+    },
+    {
+      "kind": "harbor-patch",
+      "path": "/Users/aaravaadi/Downloads/Innodata/Code-Task-Factory/data/packages/run-mx8ezsui/tasks/TASK-004/solution/solution.patch",
+      "checksum": "sha256:00daaa940ec4a1e49be19f696de4c2e743848a9cb2d5e444723be22e4fede8f6"
+    },
+    {
+      "kind": "harbor-solve",
+      "path": "/Users/aaravaadi/Downloads/Innodata/Code-Task-Factory/data/packages/run-mx8ezsui/tasks/TASK-004/solution/solve.sh",
+      "checksum": "sha256:9dedea38ae15ae6f465cd86e3f7514112eb8f4cd72627b4e4775043ca61c3322"
+    },
+    {
+      "kind": "harbor-test-runner",
+      "path": "/Users/aaravaadi/Downloads/Innodata/Code-Task-Factory/data/packages/run-mx8ezsui/tasks/TASK-004/tests/test.sh",
+      "checksum": "sha256:a7aafed6af44c49c86215a92324e70de060eeae24642b7bccf2060754dc911d6"
+    },
+    {
+      "kind": "harbor-fail-to-pass",
+      "path": "/Users/aaravaadi/Downloads/Innodata/Code-Task-Factory/data/packages/run-mx8ezsui/tasks/TASK-004/tests/fail_to_pass.json",
+      "checksum": "sha256:d234de1ff294bdff3116a84ae0eef13a9327c73d1b2699bffb9f9a727267f834"
+    },
+    {
+      "kind": "harbor-pass-to-pass",
+      "path": "/Users/aaravaadi/Downloads/Innodata/Code-Task-Factory/data/packages/run-mx8ezsui/tasks/TASK-004/tests/pass_to_pass.json",
+      "checksum": "sha256:2d4d0bf59bc6265693c9407c9d4c091dd4089374d74385d6a1c658c4cb0bd6bd"
+    },
+    {
+      "kind": "harbor-feature-test",
+      "path": "/Users/aaravaadi/Downloads/Innodata/Code-Task-Factory/data/packages/run-mx8ezsui/tasks/TASK-004/tests/test_forge_progressbar.py",
+      "checksum": "sha256:61f521f3bd2846169ae176249a413519616f43ed8e6d4459d469919e02008d79"
+    }
+  ]
+}

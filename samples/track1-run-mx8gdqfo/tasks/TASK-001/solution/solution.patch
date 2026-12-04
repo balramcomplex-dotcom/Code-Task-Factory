@@ -1,0 +1,19 @@
+--- /dev/null
++++ b/src/click/forge_json_param.py
+@@ -0,0 +1,16 @@
++import json
++from click.types import ParamType
++from click.exceptions import BadParameter
++
++class JsonParamType(ParamType):
++    name = "json"
++
++    def convert(self, value, param=None, ctx=None):
++        if isinstance(value, (dict, list)):
++            return value
++        try:
++            return json.loads(value)
++        except (json.JSONDecodeError, TypeError) as e:
++            self.fail(f"{value!r} is not a valid JSON string: {e}", param, ctx)
++
++json_type = JsonParamType()

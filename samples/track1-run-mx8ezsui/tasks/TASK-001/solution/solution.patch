@@ -1,0 +1,75 @@
+--- /dev/null
++++ b/src/click/forge_json_formatter.py
+@@ -0,0 +1,72 @@
++from __future__ import annotations
++
++import json
++import typing as t
++import click
++
++
++class JsonHelpFormatter:
++    def __init__(self, formatter: click.HelpFormatter | None = None) -> None:
++        self.formatter = formatter
++        self.items: list[dict[str, t.Any]] = []
++
++    def write_usage(self, prog: str, args: str = "", prefix: str | None = None) -> None:
++        self.items.append({
++            "type": "usage",
++            "prog": prog,
++            "args": args,
++            "prefix": prefix,
++        })
++
++    def write_heading(self, heading: str) -> None:
++        self.items.append({
++            "type": "heading",
++            "heading": heading,
++        })
++
++    def write_text(self, text: str) -> None:
++        self.items.append({
++            "type": "text",
++            "text": text,
++        })
++
++    def write_dl(self, rows: t.Sequence[tuple[str, str]], col_max: int = 30, col_spacing: int = 2) -> None:
++        self.items.append({
++            "type": "definition_list",
++            "rows": list(rows),
++        })
++
++    def getvalue(self) -> str:
++        return json.dumps(self.items)
++
++
++def format_error_as_json(error: Exception) -> str:
++    message = str(error)
++    if isinstance(error, click.ClickException):
++        message = error.format_message()
++        if isinstance(error, click.UsageError):
++            message = f"{error.__class__.__name__}: {message}"
++
++    data = {
++        "error": True,
++        "message": message,
++    }
++    if isinstance(error, click.ClickException):
++        data["exit_code"] = error.exit_code
++    return json.dumps(data)
++
++
++def json_output_option(f: t.Callable[..., t.Any]) -> t.Callable[..., t.Any]:
++    def callback(ctx: click.Context, param: click.Parameter, value: bool) -> bool:
++        if value:
++            ctx.meta["json_output"] = True
++        return value
++
++    decorator = click.option(
++        "--json",
++        is_flag=True,
++        expose_value=False,
++        help="Enable JSON output.",
++        callback=callback,
++    )
++    return decorator(f)

@@ -1,0 +1,44 @@
+--- /dev/null
++++ b/src/click/forge_markdown_formatter.py
+@@ -0,0 +1,41 @@
++from __future__ import annotations
++
++import collections.abc as cabc
++from .formatting import HelpFormatter
++
++
++class MarkdownHelpFormatter(HelpFormatter):
++    """A help formatter that outputs Markdown-formatted help text."""
++
++    def __init__(
++        self,
++        indent_increment: int = 2,
++        width: int | None = None,
++        max_width: int | None = None,
++    ) -> None:
++        super().__init__(indent_increment=indent_increment, width=width, max_width=max_width)
++
++    def write_usage(self, prog: str, args: str = "", prefix: str | None = None) -> None:
++        if prefix is None:
++            prefix = "Usage: "
++        self.write(f"{prefix}**{prog}** {args}\n")
++
++    def write_heading(self, heading: str) -> None:
++        self.write(f"\n### {heading}\n")
++
++    def write_paragraph(self) -> None:
++        self.write("\n")
++
++    def write_text(self, text: str) -> None:
++        if text:
++            self.write(f"{text}\n")
++
++    def write_dl(self, rows: cabc.Iterable[tuple[str, str]], col_max: int = 30, col_spacing: int = 2) -> None:
++        for opt, help_text in rows:
++            if help_text:
++                self.write(f"- **`{opt}`**: {help_text}\n")
++            else:
++                self.write(f"- **`{opt}`**\n")
++
++    def getvalue(self) -> str:
++        return "".join(self.buffer)

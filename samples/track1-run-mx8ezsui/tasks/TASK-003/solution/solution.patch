@@ -1,0 +1,34 @@
+--- /dev/null
++++ b/src/click/forge_interactive_choice.py
+@@ -0,0 +1,31 @@
++from __future__ import annotations
++
++import sys
++import typing as t
++
++from .types import Choice
++from .exceptions import BadParameter
++
++class InteractiveChoice(Choice):
++    def __init__(self, choices: t.Sequence[str], case_sensitive: bool = True) -> None:
++        super().__init__(choices, case_sensitive=case_sensitive)
++
++    def convert(self, value: t.Any, param: t.Any | None, ctx: t.Any | None) -> t.Any:
++        if not self.case_sensitive:
++            for choice in self.choices:
++                if choice.lower() == str(value).lower():
++                    return choice
++        if value in self.choices:
++            return value
++
++        is_interactive = False
++        try:
++            if sys.stdin.isatty():
++                is_interactive = True
++        except Exception:
++            pass
++
++        if not is_interactive:
++            self.fail(f"{value} is not one of {', '.join(self.choices)}", param, ctx)
++
++        return super().convert(value, param, ctx)

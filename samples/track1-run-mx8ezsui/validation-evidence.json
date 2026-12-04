@@ -1,0 +1,302 @@
+[
+  {
+    "taskId": "TASK-001",
+    "validation": {
+      "baseline_integrity": "PASS",
+      "feature_discrimination": "PASS",
+      "reference_solvability": "PASS",
+      "regression_safety": "PASS",
+      "mutation_sensitivity": "PASS",
+      "harbor_oracle": "NOT RUN",
+      "status": "FAIL",
+      "checks": [
+        {
+          "checkName": "baseline_integrity",
+          "command": "/Users/aaravaadi/Downloads/Innodata/Code-Task-Factory/data/validation-workspaces/run-mx8ezsui/TASK-001/.forge-venv/bin/python -m pytest -x -q --ignore tests/test_forge_json_formatter.py",
+          "expectedExitCode": 0,
+          "exitCode": 0,
+          "status": "PASS",
+          "stdout": "........................................................................ [  2%]\n........................................................................ [  5%]\n........................................................................ [  8%]\n........................................................................ [ 10%]\n..................................................x..................... [ 13%]\n........................................................................ [ 16%]\n........................................................................ [ 18%]\n........................................................................ [ 21%]\n........................................................................ [ 24%]\n........................................................................ [ 27%]\n........................................................................ [ 29%]\n........................................................................ [ 32%]\n........................................................................ [ 35%]\n........................................................................ [ 37%]\n........................................................................ [ 40%]\n........................................................................ [ 43%]\n........................................................................ [ 46%]\n........................................................................ [ 48%]\n........................................................................ [ 51%]\n........................................................................ [ 54%]\n........................................................................ [ 56%]\n........................................................................ [ 59%]\n........................................................................ [ 62%]\n..........................................................ssssssssssssss [ 65%]\nsssssss..................ss............................................. [ 67%]\n........................................................................ [ 70%]\n........................................................................ [ 73%]\n.......................................................s................ [ 75%]\n..........................s............................................. [ 78%]\n........................................................................ [ 81%]\n........................................................................ [ 84%]\n........................................................................ [ 86%]\n........................................................................ [ 89%]\n........................................................................ [ 92%]\n........................................................................ [ 94%]\n........................................................................ [ 97%]\n.............................................................            [100%]\n2627 passed, 25 skipped, 31000 deselected, 1 xfailed in 3.30s\n",
+          "stderr": "",
+          "durationMs": 3823
+        },
+        {
+          "checkName": "feature_discrimination",
+          "command": "/Users/aaravaadi/Downloads/Innodata/Code-Task-Factory/data/validation-workspaces/run-mx8ezsui/TASK-001/.forge-venv/bin/python -m pytest -x -q tests/test_forge_json_formatter.py",
+          "expectedExitCode": 1,
+          "exitCode": 2,
+          "status": "PASS",
+          "stdout": "\n==================================== ERRORS ====================================\n_____________ ERROR collecting tests/test_forge_json_formatter.py ______________\nImportError while importing test module '/Users/aaravaadi/Downloads/Innodata/Code-Task-Factory/data/validation-workspaces/run-mx8ezsui/TASK-001/tests/test_forge_json_formatter.py'.\nHint: make sure your test modules/packages have valid Python names.\nTraceback:\n/Users/aaravaadi/.pyenv/versions/3.12.13/lib/python3.12/importlib/__init__.py:90: in import_module\n    return _bootstrap._gcd_import(name[level:], package, level)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\ntests/test_forge_json_formatter.py:5: in <module>\n    from click.forge_json_formatter import (\nE   ImportError: cannot import name 'JsonHelpFormatter' from 'click.forge_json_formatter' (/Users/aaravaadi/Downloads/Innodata/Code-Task-Factory/data/validation-workspaces/run-mx8ezsui/TASK-001/src/click/forge_json_formatter.py). Did you mean: 'HelpFormatter'?\n=========================== short test summary info ============================\nERROR tests/test_forge_json_formatter.py\n!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!\n!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!\n1 error in 0.04s\n",
+          "stderr": "Command failed: /Users/aaravaadi/Downloads/Innodata/Code-Task-Factory/data/validation-workspaces/run-mx8ezsui/TASK-001/.forge-venv/bin/python -m pytest -x -q tests/test_forge_json_formatter.py\n",
+          "durationMs": 162
+        },
+        {
+          "checkName": "reference_solvability",
+          "command": "/Users/aaravaadi/Downloads/Innodata/Code-Task-Factory/data/validation-workspaces/run-mx8ezsui/TASK-001/.forge-venv/bin/python -m pytest -x -q tests/test_forge_json_formatter.py",
+          "expectedExitCode": 0,
+          "exitCode": 0,
+          "status": "PASS",
+          "stdout": "...                                                                      [100%]\n3 passed in 0.01s\n",
+          "stderr": "",
+          "durationMs": 129
+        },
+        {
+          "checkName": "regression_safety",
+          "command": "/Users/aaravaadi/Downloads/Innodata/Code-Task-Factory/data/validation-workspaces/run-mx8ezsui/TASK-001/.forge-venv/bin/python -m pytest -x -q --ignore tests/test_forge_json_formatter.py",
+          "expectedExitCode": 0,
+          "exitCode": 0,
+          "status": "PASS",
+          "stdout": "........................................................................ [  2%]\n........................................................................ [  5%]\n........................................................................ [  8%]\n........................................................................ [ 10%]\n..................................................x..................... [ 13%]\n........................................................................ [ 16%]\n........................................................................ [ 18%]\n........................................................................ [ 21%]\n........................................................................ [ 24%]\n........................................................................ [ 27%]\n........................................................................ [ 29%]\n........................................................................ [ 32%]\n........................................................................ [ 35%]\n........................................................................ [ 37%]\n........................................................................ [ 40%]\n........................................................................ [ 43%]\n........................................................................ [ 46%]\n........................................................................ [ 48%]\n........................................................................ [ 51%]\n........................................................................ [ 54%]\n........................................................................ [ 56%]\n........................................................................ [ 59%]\n........................................................................ [ 62%]\n..........................................................ssssssssssssss [ 65%]\nsssssss..................ss............................................. [ 67%]\n........................................................................ [ 70%]\n........................................................................ [ 73%]\n.......................................................s................ [ 75%]\n..........................s............................................. [ 78%]\n........................................................................ [ 81%]\n........................................................................ [ 84%]\n........................................................................ [ 86%]\n........................................................................ [ 89%]\n........................................................................ [ 92%]\n........................................................................ [ 94%]\n........................................................................ [ 97%]\n.............................................................            [100%]\n2627 passed, 25 skipped, 31000 deselected, 1 xfailed in 2.81s\n",
+          "stderr": "",
+          "durationMs": 3313
+        },
+        {
+          "checkName": "mutation_sensitivity",
+          "command": "/Users/aaravaadi/Downloads/Innodata/Code-Task-Factory/data/validation-workspaces/run-mx8ezsui/TASK-001/.forge-venv/bin/python -m pytest -x -q tests/test_forge_json_formatter.py",
+          "expectedExitCode": 1,
+          "exitCode": 2,
+          "status": "PASS",
+          "stdout": "\n==================================== ERRORS ====================================\n_____________ ERROR collecting tests/test_forge_json_formatter.py ______________\ntests/test_forge_json_formatter.py:5: in <module>\n    from click.forge_json_formatter import (\nsrc/click/forge_json_formatter.py:75: in <module>\n    raise RuntimeError('FORGE intentional mutant failure')\nE   RuntimeError: FORGE intentional mutant failure\n=========================== short test summary info ============================\nERROR tests/test_forge_json_formatter.py - RuntimeError: FORGE intentional mu...\n!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!\n!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!\n1 error in 0.04s\n",
+          "stderr": "Command failed: /Users/aaravaadi/Downloads/Innodata/Code-Task-Factory/data/validation-workspaces/run-mx8ezsui/TASK-001/.forge-venv/bin/python -m pytest -x -q tests/test_forge_json_formatter.py\n",
+          "durationMs": 168
+        },
+        {
+          "checkName": "harbor_oracle",
+          "command": "docker build/run (skipped)",
+          "expectedExitCode": 0,
+          "exitCode": null,
+          "status": "NOT RUN",
+          "stdout": "",
+          "stderr": "Skipped until task validation gates pass.",
+          "durationMs": 0
+        }
+      ],
+      "validationRunId": "validation-run-mx8ezsui-TASK-001"
+    }
+  },
+  {
+    "taskId": "TASK-003",
+    "validation": {
+      "baseline_integrity": "PASS",
+      "feature_discrimination": "PASS",
+      "reference_solvability": "PASS",
+      "regression_safety": "PASS",
+      "mutation_sensitivity": "PASS",
+      "harbor_oracle": "NOT RUN",
+      "status": "FAIL",
+      "checks": [
+        {
+          "checkName": "baseline_integrity",
+          "command": "/Users/aaravaadi/Downloads/Innodata/Code-Task-Factory/data/validation-workspaces/run-mx8ezsui/TASK-003/.forge-venv/bin/python -m pytest -x -q --ignore tests/test_forge_interactive_choice.py",
+          "expectedExitCode": 0,
+          "exitCode": 0,
+          "status": "PASS",
+          "stdout": "........................................................................ [  2%]\n........................................................................ [  5%]\n........................................................................ [  8%]\n........................................................................ [ 10%]\n..................................................x..................... [ 13%]\n........................................................................ [ 16%]\n........................................................................ [ 18%]\n........................................................................ [ 21%]\n........................................................................ [ 24%]\n........................................................................ [ 27%]\n........................................................................ [ 29%]\n........................................................................ [ 32%]\n........................................................................ [ 35%]\n........................................................................ [ 37%]\n........................................................................ [ 40%]\n........................................................................ [ 43%]\n........................................................................ [ 46%]\n........................................................................ [ 48%]\n........................................................................ [ 51%]\n........................................................................ [ 54%]\n........................................................................ [ 56%]\n........................................................................ [ 59%]\n........................................................................ [ 62%]\n..........................................................ssssssssssssss [ 65%]\nsssssss..................ss............................................. [ 67%]\n........................................................................ [ 70%]\n........................................................................ [ 73%]\n.......................................................s................ [ 75%]\n..........................s............................................. [ 78%]\n........................................................................ [ 81%]\n........................................................................ [ 84%]\n........................................................................ [ 86%]\n........................................................................ [ 89%]\n........................................................................ [ 92%]\n........................................................................ [ 94%]\n........................................................................ [ 97%]\n.............................................................            [100%]\n2627 passed, 25 skipped, 31000 deselected, 1 xfailed in 3.25s\n",
+          "stderr": "",
+          "durationMs": 3792
+        },
+        {
+          "checkName": "feature_discrimination",
+          "command": "/Users/aaravaadi/Downloads/Innodata/Code-Task-Factory/data/validation-workspaces/run-mx8ezsui/TASK-003/.forge-venv/bin/python -m pytest -x -q tests/test_forge_interactive_choice.py",
+          "expectedExitCode": 1,
+          "exitCode": 2,
+          "status": "PASS",
+          "stdout": "\n==================================== ERRORS ====================================\n___________ ERROR collecting tests/test_forge_interactive_choice.py ____________\nImportError while importing test module '/Users/aaravaadi/Downloads/Innodata/Code-Task-Factory/data/validation-workspaces/run-mx8ezsui/TASK-003/tests/test_forge_interactive_choice.py'.\nHint: make sure your test modules/packages have valid Python names.\nTraceback:\n/Users/aaravaadi/.pyenv/versions/3.12.13/lib/python3.12/importlib/__init__.py:90: in import_module\n    return _bootstrap._gcd_import(name[level:], package, level)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\ntests/test_forge_interactive_choice.py:4: in <module>\n    from click.forge_interactive_choice import InteractiveChoice\nE   ImportError: cannot import name 'InteractiveChoice' from 'click.forge_interactive_choice' (/Users/aaravaadi/Downloads/Innodata/Code-Task-Factory/data/validation-workspaces/run-mx8ezsui/TASK-003/src/click/forge_interactive_choice.py)\n=========================== short test summary info ============================\nERROR tests/test_forge_interactive_choice.py\n!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!\n!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!\n1 error in 0.05s\n",
+          "stderr": "Command failed: /Users/aaravaadi/Downloads/Innodata/Code-Task-Factory/data/validation-workspaces/run-mx8ezsui/TASK-003/.forge-venv/bin/python -m pytest -x -q tests/test_forge_interactive_choice.py\n",
+          "durationMs": 164
+        },
+        {
+          "checkName": "reference_solvability",
+          "command": "/Users/aaravaadi/Downloads/Innodata/Code-Task-Factory/data/validation-workspaces/run-mx8ezsui/TASK-003/.forge-venv/bin/python -m pytest -x -q tests/test_forge_interactive_choice.py",
+          "expectedExitCode": 0,
+          "exitCode": 0,
+          "status": "PASS",
+          "stdout": "....                                                                     [100%]\n4 passed in 0.01s\n",
+          "stderr": "",
+          "durationMs": 128
+        },
+        {
+          "checkName": "regression_safety",
+          "command": "/Users/aaravaadi/Downloads/Innodata/Code-Task-Factory/data/validation-workspaces/run-mx8ezsui/TASK-003/.forge-venv/bin/python -m pytest -x -q --ignore tests/test_forge_interactive_choice.py",
+          "expectedExitCode": 0,
+          "exitCode": 0,
+          "status": "PASS",
+          "stdout": "........................................................................ [  2%]\n........................................................................ [  5%]\n........................................................................ [  8%]\n........................................................................ [ 10%]\n..................................................x..................... [ 13%]\n........................................................................ [ 16%]\n........................................................................ [ 18%]\n........................................................................ [ 21%]\n........................................................................ [ 24%]\n........................................................................ [ 27%]\n........................................................................ [ 29%]\n........................................................................ [ 32%]\n........................................................................ [ 35%]\n........................................................................ [ 37%]\n........................................................................ [ 40%]\n........................................................................ [ 43%]\n........................................................................ [ 46%]\n........................................................................ [ 48%]\n........................................................................ [ 51%]\n........................................................................ [ 54%]\n........................................................................ [ 56%]\n........................................................................ [ 59%]\n........................................................................ [ 62%]\n..........................................................ssssssssssssss [ 65%]\nsssssss..................ss............................................. [ 67%]\n........................................................................ [ 70%]\n........................................................................ [ 73%]\n.......................................................s................ [ 75%]\n..........................s............................................. [ 78%]\n........................................................................ [ 81%]\n........................................................................ [ 84%]\n........................................................................ [ 86%]\n........................................................................ [ 89%]\n........................................................................ [ 92%]\n........................................................................ [ 94%]\n........................................................................ [ 97%]\n.............................................................            [100%]\n2627 passed, 25 skipped, 31000 deselected, 1 xfailed in 2.81s\n",
+          "stderr": "",
+          "durationMs": 3298
+        },
+        {
+          "checkName": "mutation_sensitivity",
+          "command": "/Users/aaravaadi/Downloads/Innodata/Code-Task-Factory/data/validation-workspaces/run-mx8ezsui/TASK-003/.forge-venv/bin/python -m pytest -x -q tests/test_forge_interactive_choice.py",
+          "expectedExitCode": 1,
+          "exitCode": 1,
+          "status": "PASS",
+          "stdout": ".F\n=================================== FAILURES ===================================\n___________________ test_interactive_choice_case_insensitive ___________________\n\n    def test_interactive_choice_case_insensitive():\n        choice_type = InteractiveChoice([\"Foo\", \"Bar\"], case_sensitive=False)\n>       assert choice_type.convert(\"foo\", None, None) == \"Foo\"\nE       AssertionError: assert 'Bar' == 'Foo'\nE         \nE         - Foo\nE         + Bar\n\ntests/test_forge_interactive_choice.py:12: AssertionError\n=========================== short test summary info ============================\nFAILED tests/test_forge_interactive_choice.py::test_interactive_choice_case_insensitive\n!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!\n1 failed, 1 passed in 0.02s\n",
+          "stderr": "Command failed: /Users/aaravaadi/Downloads/Innodata/Code-Task-Factory/data/validation-workspaces/run-mx8ezsui/TASK-003/.forge-venv/bin/python -m pytest -x -q tests/test_forge_interactive_choice.py\n",
+          "durationMs": 136
+        },
+        {
+          "checkName": "harbor_oracle",
+          "command": "docker build/run (skipped)",
+          "expectedExitCode": 0,
+          "exitCode": null,
+          "status": "NOT RUN",
+          "stdout": "",
+          "stderr": "Skipped until task validation gates pass.",
+          "durationMs": 0
+        }
+      ],
+      "validationRunId": "validation-run-mx8ezsui-TASK-003"
+    }
+  },
+  {
+    "taskId": "TASK-004",
+    "validation": {
+      "baseline_integrity": "PASS",
+      "feature_discrimination": "PASS",
+      "reference_solvability": "PASS",
+      "regression_safety": "PASS",
+      "mutation_sensitivity": "PASS",
+      "harbor_oracle": "NOT RUN",
+      "status": "FAIL",
+      "checks": [
+        {
+          "checkName": "baseline_integrity",
+          "command": "/Users/aaravaadi/Downloads/Innodata/Code-Task-Factory/data/validation-workspaces/run-mx8ezsui/TASK-004/.forge-venv/bin/python -m pytest -x -q --ignore tests/test_forge_progressbar.py",
+          "expectedExitCode": 0,
+          "exitCode": 0,
+          "status": "PASS",
+          "stdout": "........................................................................ [  2%]\n........................................................................ [  5%]\n........................................................................ [  8%]\n........................................................................ [ 10%]\n..................................................x..................... [ 13%]\n........................................................................ [ 16%]\n........................................................................ [ 18%]\n........................................................................ [ 21%]\n........................................................................ [ 24%]\n........................................................................ [ 27%]\n........................................................................ [ 29%]\n........................................................................ [ 32%]\n........................................................................ [ 35%]\n........................................................................ [ 37%]\n........................................................................ [ 40%]\n........................................................................ [ 43%]\n........................................................................ [ 46%]\n........................................................................ [ 48%]\n........................................................................ [ 51%]\n........................................................................ [ 54%]\n........................................................................ [ 56%]\n........................................................................ [ 59%]\n........................................................................ [ 62%]\n..........................................................ssssssssssssss [ 65%]\nsssssss..................ss............................................. [ 67%]\n........................................................................ [ 70%]\n........................................................................ [ 73%]\n.......................................................s................ [ 75%]\n..........................s............................................. [ 78%]\n........................................................................ [ 81%]\n........................................................................ [ 84%]\n........................................................................ [ 86%]\n........................................................................ [ 89%]\n........................................................................ [ 92%]\n........................................................................ [ 94%]\n........................................................................ [ 97%]\n.............................................................            [100%]\n2627 passed, 25 skipped, 31000 deselected, 1 xfailed in 3.29s\n",
+          "stderr": "",
+          "durationMs": 3814
+        },
+        {
+          "checkName": "feature_discrimination",
+          "command": "/Users/aaravaadi/Downloads/Innodata/Code-Task-Factory/data/validation-workspaces/run-mx8ezsui/TASK-004/.forge-venv/bin/python -m pytest -x -q tests/test_forge_progressbar.py",
+          "expectedExitCode": 1,
+          "exitCode": 2,
+          "status": "PASS",
+          "stdout": "\n==================================== ERRORS ====================================\n_______________ ERROR collecting tests/test_forge_progressbar.py _______________\nImportError while importing test module '/Users/aaravaadi/Downloads/Innodata/Code-Task-Factory/data/validation-workspaces/run-mx8ezsui/TASK-004/tests/test_forge_progressbar.py'.\nHint: make sure your test modules/packages have valid Python names.\nTraceback:\n/Users/aaravaadi/.pyenv/versions/3.12.13/lib/python3.12/importlib/__init__.py:90: in import_module\n    return _bootstrap._gcd_import(name[level:], package, level)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\ntests/test_forge_progressbar.py:3: in <module>\n    from click.forge_progressbar import ThrottledProgressBar\nE   ImportError: cannot import name 'ThrottledProgressBar' from 'click.forge_progressbar' (/Users/aaravaadi/Downloads/Innodata/Code-Task-Factory/data/validation-workspaces/run-mx8ezsui/TASK-004/src/click/forge_progressbar.py)\n=========================== short test summary info ============================\nERROR tests/test_forge_progressbar.py\n!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!\n!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!\n1 error in 0.05s\n",
+          "stderr": "Command failed: /Users/aaravaadi/Downloads/Innodata/Code-Task-Factory/data/validation-workspaces/run-mx8ezsui/TASK-004/.forge-venv/bin/python -m pytest -x -q tests/test_forge_progressbar.py\n",
+          "durationMs": 172
+        },
+        {
+          "checkName": "reference_solvability",
+          "command": "/Users/aaravaadi/Downloads/Innodata/Code-Task-Factory/data/validation-workspaces/run-mx8ezsui/TASK-004/.forge-venv/bin/python -m pytest -x -q tests/test_forge_progressbar.py",
+          "expectedExitCode": 0,
+          "exitCode": 0,
+          "status": "PASS",
+          "stdout": "..                                                                       [100%]\n2 passed in 0.01s\n",
+          "stderr": "",
+          "durationMs": 126
+        },
+        {
+          "checkName": "regression_safety",
+          "command": "/Users/aaravaadi/Downloads/Innodata/Code-Task-Factory/data/validation-workspaces/run-mx8ezsui/TASK-004/.forge-venv/bin/python -m pytest -x -q --ignore tests/test_forge_progressbar.py",
+          "expectedExitCode": 0,
+          "exitCode": 0,
+          "status": "PASS",
+          "stdout": "........................................................................ [  2%]\n........................................................................ [  5%]\n........................................................................ [  8%]\n........................................................................ [ 10%]\n..................................................x..................... [ 13%]\n........................................................................ [ 16%]\n........................................................................ [ 18%]\n........................................................................ [ 21%]\n........................................................................ [ 24%]\n........................................................................ [ 27%]\n........................................................................ [ 29%]\n........................................................................ [ 32%]\n........................................................................ [ 35%]\n........................................................................ [ 37%]\n........................................................................ [ 40%]\n........................................................................ [ 43%]\n........................................................................ [ 46%]\n........................................................................ [ 48%]\n........................................................................ [ 51%]\n........................................................................ [ 54%]\n........................................................................ [ 56%]\n........................................................................ [ 59%]\n........................................................................ [ 62%]\n..........................................................ssssssssssssss [ 65%]\nsssssss..................ss............................................. [ 67%]\n........................................................................ [ 70%]\n........................................................................ [ 73%]\n.......................................................s................ [ 75%]\n..........................s............................................. [ 78%]\n........................................................................ [ 81%]\n........................................................................ [ 84%]\n........................................................................ [ 86%]\n........................................................................ [ 89%]\n........................................................................ [ 92%]\n........................................................................ [ 94%]\n........................................................................ [ 97%]\n.............................................................            [100%]\n2627 passed, 25 skipped, 31000 deselected, 1 xfailed in 2.81s\n",
+          "stderr": "",
+          "durationMs": 3316
+        },
+        {
+          "checkName": "mutation_sensitivity",
+          "command": "/Users/aaravaadi/Downloads/Innodata/Code-Task-Factory/data/validation-workspaces/run-mx8ezsui/TASK-004/.forge-venv/bin/python -m pytest -x -q tests/test_forge_progressbar.py",
+          "expectedExitCode": 1,
+          "exitCode": 2,
+          "status": "PASS",
+          "stdout": "\n==================================== ERRORS ====================================\n_______________ ERROR collecting tests/test_forge_progressbar.py _______________\ntests/test_forge_progressbar.py:3: in <module>\n    from click.forge_progressbar import ThrottledProgressBar\nsrc/click/forge_progressbar.py:66: in <module>\n    raise RuntimeError('FORGE intentional mutant failure')\nE   RuntimeError: FORGE intentional mutant failure\n=========================== short test summary info ============================\nERROR tests/test_forge_progressbar.py - RuntimeError: FORGE intentional mutan...\n!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!\n!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!\n1 error in 0.04s\n",
+          "stderr": "Command failed: /Users/aaravaadi/Downloads/Innodata/Code-Task-Factory/data/validation-workspaces/run-mx8ezsui/TASK-004/.forge-venv/bin/python -m pytest -x -q tests/test_forge_progressbar.py\n",
+          "durationMs": 167
+        },
+        {
+          "checkName": "harbor_oracle",
+          "command": "docker build/run (skipped)",
+          "expectedExitCode": 0,
+          "exitCode": null,
+          "status": "NOT RUN",
+          "stdout": "",
+          "stderr": "Skipped until task validation gates pass.",
+          "durationMs": 0
+        }
+      ],
+      "validationRunId": "validation-run-mx8ezsui-TASK-004"
+    }
+  },
+  {
+    "taskId": "TASK-005",
+    "validation": {
+      "baseline_integrity": "PASS",
+      "feature_discrimination": "PASS",
+      "reference_solvability": "PASS",
+      "regression_safety": "PASS",
+      "mutation_sensitivity": "PASS",
+      "harbor_oracle": "NOT RUN",
+      "status": "FAIL",
+      "checks": [
+        {
+          "checkName": "baseline_integrity",
+          "command": "/Users/aaravaadi/Downloads/Innodata/Code-Task-Factory/data/validation-workspaces/run-mx8ezsui/TASK-005/.forge-venv/bin/python -m pytest -x -q --ignore tests/test_forge_hooks.py",
+          "expectedExitCode": 0,
+          "exitCode": 0,
+          "status": "PASS",
+          "stdout": "........................................................................ [  2%]\n........................................................................ [  5%]\n........................................................................ [  8%]\n........................................................................ [ 10%]\n..................................................x..................... [ 13%]\n........................................................................ [ 16%]\n........................................................................ [ 18%]\n........................................................................ [ 21%]\n........................................................................ [ 24%]\n........................................................................ [ 27%]\n........................................................................ [ 29%]\n........................................................................ [ 32%]\n........................................................................ [ 35%]\n........................................................................ [ 37%]\n........................................................................ [ 40%]\n........................................................................ [ 43%]\n........................................................................ [ 46%]\n........................................................................ [ 48%]\n........................................................................ [ 51%]\n........................................................................ [ 54%]\n........................................................................ [ 56%]\n........................................................................ [ 59%]\n........................................................................ [ 62%]\n..........................................................ssssssssssssss [ 65%]\nsssssss..................ss............................................. [ 67%]\n........................................................................ [ 70%]\n........................................................................ [ 73%]\n.......................................................s................ [ 75%]\n..........................s............................................. [ 78%]\n........................................................................ [ 81%]\n........................................................................ [ 84%]\n........................................................................ [ 86%]\n........................................................................ [ 89%]\n........................................................................ [ 92%]\n........................................................................ [ 94%]\n........................................................................ [ 97%]\n.............................................................            [100%]\n2627 passed, 25 skipped, 31000 deselected, 1 xfailed in 3.26s\n",
+          "stderr": "",
+          "durationMs": 3795
+        },
+        {
+          "checkName": "feature_discrimination",
+          "command": "/Users/aaravaadi/Downloads/Innodata/Code-Task-Factory/data/validation-workspaces/run-mx8ezsui/TASK-005/.forge-venv/bin/python -m pytest -x -q tests/test_forge_hooks.py",
+          "expectedExitCode": 1,
+          "exitCode": 2,
+          "status": "PASS",
+          "stdout": "\n==================================== ERRORS ====================================\n__________________ ERROR collecting tests/test_forge_hooks.py __________________\nImportError while importing test module '/Users/aaravaadi/Downloads/Innodata/Code-Task-Factory/data/validation-workspaces/run-mx8ezsui/TASK-005/tests/test_forge_hooks.py'.\nHint: make sure your test modules/packages have valid Python names.\nTraceback:\n/Users/aaravaadi/.pyenv/versions/3.12.13/lib/python3.12/importlib/__init__.py:90: in import_module\n    return _bootstrap._gcd_import(name[level:], package, level)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\ntests/test_forge_hooks.py:3: in <module>\n    from click.forge_hooks import HookCommand, HookGroup\nE   ImportError: cannot import name 'HookCommand' from 'click.forge_hooks' (/Users/aaravaadi/Downloads/Innodata/Code-Task-Factory/data/validation-workspaces/run-mx8ezsui/TASK-005/src/click/forge_hooks.py)\n=========================== short test summary info ============================\nERROR tests/test_forge_hooks.py\n!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!\n!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!\n1 error in 0.05s\n",
+          "stderr": "Command failed: /Users/aaravaadi/Downloads/Innodata/Code-Task-Factory/data/validation-workspaces/run-mx8ezsui/TASK-005/.forge-venv/bin/python -m pytest -x -q tests/test_forge_hooks.py\n",
+          "durationMs": 164
+        },
+        {
+          "checkName": "reference_solvability",
+          "command": "/Users/aaravaadi/Downloads/Innodata/Code-Task-Factory/data/validation-workspaces/run-mx8ezsui/TASK-005/.forge-venv/bin/python -m pytest -x -q tests/test_forge_hooks.py",
+          "expectedExitCode": 0,
+          "exitCode": 0,
+          "status": "PASS",
+          "stdout": "...                                                                      [100%]\n3 passed in 0.01s\n",
+          "stderr": "",
+          "durationMs": 137
+        },
+        {
+          "checkName": "regression_safety",
+          "command": "/Users/aaravaadi/Downloads/Innodata/Code-Task-Factory/data/validation-workspaces/run-mx8ezsui/TASK-005/.forge-venv/bin/python -m pytest -x -q --ignore tests/test_forge_hooks.py",
+          "expectedExitCode": 0,
+          "exitCode": 0,
+          "status": "PASS",
+          "stdout": "........................................................................ [  2%]\n........................................................................ [  5%]\n........................................................................ [  8%]\n........................................................................ [ 10%]\n..................................................x..................... [ 13%]\n........................................................................ [ 16%]\n........................................................................ [ 18%]\n........................................................................ [ 21%]\n........................................................................ [ 24%]\n........................................................................ [ 27%]\n........................................................................ [ 29%]\n........................................................................ [ 32%]\n........................................................................ [ 35%]\n........................................................................ [ 37%]\n........................................................................ [ 40%]\n........................................................................ [ 43%]\n........................................................................ [ 46%]\n........................................................................ [ 48%]\n........................................................................ [ 51%]\n........................................................................ [ 54%]\n........................................................................ [ 56%]\n........................................................................ [ 59%]\n........................................................................ [ 62%]\n..........................................................ssssssssssssss [ 65%]\nsssssss..................ss............................................. [ 67%]\n........................................................................ [ 70%]\n........................................................................ [ 73%]\n.......................................................s................ [ 75%]\n..........................s............................................. [ 78%]\n........................................................................ [ 81%]\n........................................................................ [ 84%]\n........................................................................ [ 86%]\n........................................................................ [ 89%]\n........................................................................ [ 92%]\n........................................................................ [ 94%]\n........................................................................ [ 97%]\n.............................................................            [100%]\n2627 passed, 25 skipped, 31000 deselected, 1 xfailed in 2.81s\n",
+          "stderr": "",
+          "durationMs": 3336
+        },
+        {
+          "checkName": "mutation_sensitivity",
+          "command": "/Users/aaravaadi/Downloads/Innodata/Code-Task-Factory/data/validation-workspaces/run-mx8ezsui/TASK-005/.forge-venv/bin/python -m pytest -x -q tests/test_forge_hooks.py",
+          "expectedExitCode": 1,
+          "exitCode": 2,
+          "status": "PASS",
+          "stdout": "\n==================================== ERRORS ====================================\n__________________ ERROR collecting tests/test_forge_hooks.py __________________\ntests/test_forge_hooks.py:3: in <module>\n    from click.forge_hooks import HookCommand, HookGroup\nsrc/click/forge_hooks.py:41: in <module>\n    raise RuntimeError('FORGE intentional mutant failure')\nE   RuntimeError: FORGE intentional mutant failure\n=========================== short test summary info ============================\nERROR tests/test_forge_hooks.py - RuntimeError: FORGE intentional mutant failure\n!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!\n!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!\n1 error in 0.05s\n",
+          "stderr": "Command failed: /Users/aaravaadi/Downloads/Innodata/Code-Task-Factory/data/validation-workspaces/run-mx8ezsui/TASK-005/.forge-venv/bin/python -m pytest -x -q tests/test_forge_hooks.py\n",
+          "durationMs": 174
+        },
+        {
+          "checkName": "harbor_oracle",
+          "command": "docker build/run (skipped)",
+          "expectedExitCode": 0,
+          "exitCode": null,
+          "status": "NOT RUN",
+          "stdout": "",
+          "stderr": "Skipped until task validation gates pass.",
+          "durationMs": 0
+        }
+      ],
+      "validationRunId": "validation-run-mx8ezsui-TASK-005"
+    }
+  }
+]
