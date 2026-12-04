@@ -663,7 +663,7 @@ function renderSpecify(run) {
         <h1>Frozen Task Specifications</h1>
         <p>Unambiguous requirements and executable acceptance criteria frozen before any code or test is written.</p>
       </div>
-      ${isRunning ? `<span class="pill pill-live"><span class="spinner-inline"></span> ${escapeHtml(latestEventText(run) || 'Specification Writer running…')}</span>` : ''}
+      ${isRunning ? `<span class="pill pill-live"><span class="spinner-inline"></span> <span data-live-event-text>Specification Writer running…</span></span>` : ''}
     </div>
     <div class="master-detail">
       <div class="task-queue">
@@ -864,7 +864,7 @@ function renderBuild(run) {
         <h1>Reference Implementation &amp; Independent Tests</h1>
         <p>Trust boundary enforced: Test Designer receives only the frozen specification — never the reference patch.</p>
       </div>
-      ${isRunning ? `<span class="pill pill-live"><span class="spinner-inline"></span> ${escapeHtml(latestEventText(run) || 'Coder & Test Designer running…')}</span>` : ''}
+      ${isRunning ? `<span class="pill pill-live"><span class="spinner-inline"></span> <span data-live-event-text>Coder &amp; Test Designer running…</span></span>` : ''}
     </div>
 
     <div class="master-detail">
@@ -1296,6 +1296,13 @@ function renderExport(run) {
   `;
 }
 
+function patchLiveEventPill(canvas, run) {
+  const el = canvas.querySelector('[data-live-event-text]');
+  if (!el) return;
+  const text = latestEventText(run);
+  if (text && el.textContent !== text) el.textContent = text;
+}
+
 function renderStageCanvas() {
   const canvas = $('#stageCanvas');
   const run = state.creatingNew ? null : state.run;
@@ -1311,8 +1318,11 @@ function renderStageCanvas() {
   else if (station === 'PACKAGE') nextHtml = renderPackage(run);
   else nextHtml = renderExport(run);
 
-  // Skip DOM replacement when nothing changed on the active station (prevents scroll jump & selection loss during polling)
-  if (canvas._lastViewKey === viewKey && canvas._lastRenderedHtml === nextHtml) return;
+  // Skip DOM replacement when nothing changed on the active station (prevents scroll jump, flicker & selection loss during live ticks)
+  if (canvas._lastViewKey === viewKey && canvas._lastRenderedHtml === nextHtml) {
+    patchLiveEventPill(canvas, run);
+    return;
+  }
 
   const sameView = canvas._lastViewKey === viewKey;
   const prevCanvasScroll = sameView ? canvas.scrollTop : 0;
@@ -1322,6 +1332,7 @@ function renderStageCanvas() {
   canvas.innerHTML = nextHtml;
   canvas._lastViewKey = viewKey;
   canvas._lastRenderedHtml = nextHtml;
+  patchLiveEventPill(canvas, run);
 
   bindStageEvents();
 
