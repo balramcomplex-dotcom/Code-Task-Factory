@@ -198,7 +198,8 @@ const state = {
   lastStationStatuses: new Map(),
   lastAlertId: null,
   justPassed: new Set(),
-  justBlocked: new Set()
+  justBlocked: new Set(),
+  showWelcomeModal: !localStorage.getItem('forge_welcome_seen')
 };
 
 // ============================================================================
@@ -1806,6 +1807,127 @@ function renderProgressModal() {
   });
 }
 
+function openWelcomeModal() {
+  soundEngine.click();
+  state.showWelcomeModal = true;
+  renderWelcomeModal();
+}
+
+function closeWelcomeModal() {
+  state.showWelcomeModal = false;
+  try { localStorage.setItem('forge_welcome_seen', '1'); } catch { /* ignore */ }
+  renderWelcomeModal();
+}
+
+function renderWelcomeModal() {
+  const root = $('#welcomeModalRoot');
+  if (!root) return;
+  if (!state.showWelcomeModal) {
+    root.innerHTML = '';
+    return;
+  }
+
+  const geminiWired = Boolean(state.providerStatus?.gemini?.configured || state.providerStatus?.gemini?.hasKey);
+  const ollamaReady = Boolean(state.providerStatus?.ollama?.available);
+
+  const cmdFactory = `npm run factory -- \\\n  --repo https://github.com/pallets/click.git \\\n  --commit 08b803cf32ceb2ae6a772c62d5da42757a897d44 \\\n  --count 5`;
+  const cmdHarbor = `bash scripts/verify-harbor-package.sh \\\n  samples/track1-pallets-click`;
+  const cmdStart = `npm start  # opens http://localhost:4173`;
+
+  root.innerHTML = `
+    <div class="alert-modal welcome-modal" role="dialog" aria-modal="true" aria-labelledby="welcomeModalTitle">
+      <div class="alert-backdrop" data-close-welcome="1"></div>
+      <div class="welcome-card">
+        <div class="welcome-head">
+          <div class="welcome-brand">
+            <span class="welcome-brand-mark" aria-hidden="true">✦</span>
+            <div>
+              <h2 id="welcomeModalTitle">Welcome to FORGE · Coding Task Factory</h2>
+              <small>7-STATION STATE MACHINE · HARBOR 0.25.X · DETERMINISTIC VALIDATION</small>
+            </div>
+          </div>
+          <button type="button" class="icon-btn" data-close-welcome="1" title="Close Welcome Guide" aria-label="Close Welcome Guide">×</button>
+        </div>
+
+        <div class="welcome-api-callout">
+          <span class="welcome-api-icon" aria-hidden="true">🔑</span>
+          <div>
+            <strong>Model API Keys Already Wired in Environment (<code>.env</code>)</strong>
+            ${geminiWired ? `<span class="welcome-api-badge">● GEMINI KEY DETECTED</span>` : ''}
+            ${ollamaReady ? `<span class="welcome-api-badge">● OLLAMA CONNECTED</span>` : ''}
+            <div style="margin-top:4px;">
+              Gemini API credentials are pre-wired into this server environment (<code>GEMINI_LLM_KEY</code>).
+              <strong>In case the API balance or quota is exhausted</strong>, kindly paste any valid Gemini API key in the
+              <strong>Station 01 Intake</strong> panel (or switch the provider to local <strong>Ollama</strong>) and move forward seamlessly.
+            </div>
+          </div>
+        </div>
+
+        <div class="welcome-grid">
+          <section class="welcome-panel">
+            <span class="welcome-panel-kicker">OPTION A · INTERACTIVE GUI</span>
+            <h3>Run Manually via Web Studio</h3>
+            <ol class="welcome-steps">
+              <li><span class="welcome-step-num">1</span><span>Click <strong>+ New Run</strong> (Station 01 Intake) and pick a Track 1 starter repo (<code>pallets/click</code>, <code>zod</code>, <code>jsoncpp</code>) at a pinned 40-char commit SHA.</span></li>
+              <li><span class="welcome-step-num">2</span><span>Keep the pre-wired <strong>Gemini</strong> key, enter a fresh API key if quota is exceeded, or select local <strong>Ollama</strong>.</span></li>
+              <li><span class="welcome-step-num">3</span><span>Choose <strong>Auto-Pilot</strong> (end-to-end) or <strong>Step-by-Step</strong> mode and click <strong>Start Factory Run</strong>.</span></li>
+              <li><span class="welcome-step-num">4</span><span>Approve task proposals (<strong>02 Discovery</strong> → <strong>03 Specify</strong>) and watch isolated build &amp; 6-gate validation (<strong>04 Build</strong> → <strong>05 Validate</strong>).</span></li>
+              <li><span class="welcome-step-num">5</span><span>Inspect mutation &amp; Docker Oracle evidence and export your verified <strong>Harbor 0.25.x</strong> bundle (<strong>06 Package</strong> → <strong>07 Export</strong>).</span></li>
+            </ol>
+          </section>
+
+          <section class="welcome-panel">
+            <span class="welcome-panel-kicker">OPTION B · TERMINAL / HEADLESS CLI</span>
+            <h3>Run from Command Terminal</h3>
+
+            <div class="welcome-cmd-card">
+              <div class="welcome-cmd-head">
+                <span>1 · 1-Command Headless Factory Run (5 Tasks)</span>
+                <button type="button" class="welcome-cmd-copy" data-welcome-copy="${escapeHtml(cmdFactory)}">Copy</button>
+              </div>
+              <pre class="welcome-cmd-pre">${escapeHtml(cmdFactory)}</pre>
+            </div>
+
+            <div class="welcome-cmd-card">
+              <div class="welcome-cmd-head">
+                <span>2 · Official Harbor 0.25.x Grading Verification</span>
+                <button type="button" class="welcome-cmd-copy" data-welcome-copy="${escapeHtml(cmdHarbor)}">Copy</button>
+              </div>
+              <pre class="welcome-cmd-pre">${escapeHtml(cmdHarbor)}</pre>
+            </div>
+
+            <div class="welcome-cmd-card">
+              <div class="welcome-cmd-head">
+                <span>3 · Start Interactive Web Studio Server</span>
+                <button type="button" class="welcome-cmd-copy" data-welcome-copy="${escapeHtml(cmdStart)}">Copy</button>
+              </div>
+              <pre class="welcome-cmd-pre">${escapeHtml(cmdStart)}</pre>
+            </div>
+          </section>
+        </div>
+
+        <div class="welcome-foot">
+          <span>You can open this guide again anytime via the <strong>? Help</strong> button in the top bar.</span>
+          <button type="button" class="btn btn-coral" data-close-welcome="1">Continue to FORGE →</button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  root.querySelectorAll('[data-close-welcome]').forEach(el => {
+    el.addEventListener('click', closeWelcomeModal);
+  });
+  root.querySelectorAll('[data-welcome-copy]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const text = btn.getAttribute('data-welcome-copy') || '';
+      navigator.clipboard?.writeText(text);
+      const prev = btn.textContent;
+      btn.textContent = 'Copied ✓';
+      setTimeout(() => { btn.textContent = prev; }, 1400);
+    });
+  });
+}
+
 function renderAll() {
   renderTopbar();
   renderStepper();
@@ -2318,6 +2440,10 @@ const reopenProgressModal = () => {
 };
 $('#reopenProgressBtn')?.addEventListener('click', reopenProgressModal);
 $('#drawerProgressBtn')?.addEventListener('click', reopenProgressModal);
+$('#helpWelcomeBtn')?.addEventListener('click', openWelcomeModal);
+window.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && state.showWelcomeModal) closeWelcomeModal();
+});
 
 async function init() {
   try {
@@ -2342,6 +2468,7 @@ async function init() {
     state.creatingNew = true;
   }
   renderAll();
+  renderWelcomeModal();
 }
 
 init();
