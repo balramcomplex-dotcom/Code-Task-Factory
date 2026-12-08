@@ -199,7 +199,8 @@ const state = {
   lastAlertId: null,
   justPassed: new Set(),
   justBlocked: new Set(),
-  showWelcomeModal: !localStorage.getItem('forge_welcome_seen')
+  showWelcomeModal: !localStorage.getItem('forge_welcome_seen'),
+  welcomeTerminalTab: 'gcp'
 };
 
 // ============================================================================
@@ -1032,7 +1033,8 @@ function renderPackage(run) {
         <h1>Reproducible Task Package &amp; Checksums</h1>
         <p>Per-task Harbor manifests, reference patches, independent tests, and SHA-256 verification digests.</p>
       </div>
-      <div style="display:flex;gap:8px;align-items:center;">
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        ${pkg?.path ? `<button type="button" class="btn btn-coral" id="downloadPkgBtn">Download Package (.tar.gz) ↓</button>` : ''}
         ${pkg?.path ? `<button type="button" class="btn btn-subtle" id="openPkgBtn">Open Package Folder ↗</button>` : ''}
         ${renderDockerCleanupButton(run)}
       </div>
@@ -1243,7 +1245,8 @@ function renderExport(run) {
         <h1>Run ${escapeHtml(run.id)} — ${escapeHtml(run.status)}</h1>
         <p>Pinned commit, validation evidence, Harbor package checksums, and reproducibility proof.</p>
       </div>
-      <div style="display:flex;gap:10px;">
+      <div style="display:flex;gap:10px;flex-wrap:wrap;">
+        ${run.package?.path ? `<button type="button" class="btn btn-coral" id="downloadPkgBtn">Download Package (.tar.gz) ↓</button>` : ''}
         ${run.package?.path ? '<button type="button" class="btn btn-subtle" id="openPkgBtn">Open Package Folder ↗</button>' : ''}
         ${renderDockerCleanupButton(run)}
         <button type="button" class="btn btn-primary" id="startFreshRunBtn">+ Start New Factory Run</button>
@@ -1834,6 +1837,16 @@ function renderWelcomeModal() {
   const cmdHarbor = `bash scripts/verify-harbor-package.sh \\\n  samples/track1-pallets-click`;
   const cmdStart = `npm start  # opens http://localhost:4173`;
 
+  const liveOrigin = (window.location.origin && !window.location.origin.includes('localhost') && !window.location.origin.includes('127.0.0.1'))
+    ? window.location.origin
+    : 'https://cofy-forge-code-factory-105433168584.us-central1.run.app';
+  const cmdGcpRun = `curl -s -X POST \\\n  ${liveOrigin}/api/v1/factory-runs \\\n  -H "Content-Type: application/json" \\\n  -d '{\n    "track": "track1",\n    "repository_url": "https://github.com/pallets/click.git",\n    "ref": "08b803cf32ceb2ae6a772c62d5da42757a897d44",\n    "targetAccepted": 5,\n    "executionMode": "auto_pilot",\n    "llm": { "provider": "gemini", "model": "gemini-3.5-flash-lite" }\n  }'`;
+  const cmdGcpStream = `curl -N \\\n  ${liveOrigin}/api/v1/factory-runs/<RUN_ID>/events`;
+  const cmdGcpDownload = `curl -L "${liveOrigin}/api/v1/factory-runs/<RUN_ID>/download-package" \\\n  -o forge-<RUN_ID>.tar.gz && tar -xzf forge-<RUN_ID>.tar.gz`;
+  const cmdGcpHarbor = `# Baseline check (expected reward: 0.0)\nharbor run -p <RUN_ID>/tasks/TASK-001 -a nop -k 1 -y\n\n# Reference check (expected reward: 1.0)\nharbor run -p <RUN_ID>/tasks/TASK-001 -a oracle -k 1 -y\n\n# Or batch-grade all tasks in the extracted package:\nbash scripts/verify-harbor-package.sh <RUN_ID>`;
+
+  const activeTermTab = state.welcomeTerminalTab || 'gcp';
+
   root.innerHTML = `
     <div class="alert-modal welcome-modal" role="dialog" aria-modal="true" aria-labelledby="welcomeModalTitle">
       <div class="alert-backdrop" data-close-welcome="1"></div>
@@ -1849,6 +1862,7 @@ function renderWelcomeModal() {
           <button type="button" class="icon-btn" data-close-welcome="1" title="Close Welcome Guide" aria-label="Close Welcome Guide">×</button>
         </div>
 
+        <div class="welcome-body">
         <div class="welcome-api-callout">
           <span class="welcome-api-icon" aria-hidden="true">🔑</span>
           <div>
@@ -1863,6 +1877,15 @@ function renderWelcomeModal() {
           </div>
         </div>
 
+        <div class="welcome-heal-note">
+          <span>♻️</span>
+          <div>
+            <strong>Self-Healing Feedback Loop:</strong> FORGE is an autonomous self-healing system — if any task fails in
+            <strong>Stage 05 (Validate)</strong>, the orchestrator diagnoses the root cause and automatically routes it back to
+            <strong>Stage 04 (Build)</strong> for targeted repair within its retry budget.
+          </div>
+        </div>
+
         <div class="welcome-grid">
           <section class="welcome-panel">
             <span class="welcome-panel-kicker">OPTION A · INTERACTIVE GUI</span>
@@ -1872,38 +1895,85 @@ function renderWelcomeModal() {
               <li><span class="welcome-step-num">2</span><span>Keep the pre-wired <strong>Gemini</strong> key, enter a fresh API key if quota is exceeded, or select local <strong>Ollama</strong>.</span></li>
               <li><span class="welcome-step-num">3</span><span>Choose <strong>Auto-Pilot</strong> (end-to-end) or <strong>Step-by-Step</strong> mode and click <strong>Start Factory Run</strong>.</span></li>
               <li><span class="welcome-step-num">4</span><span>Approve task proposals (<strong>02 Discovery</strong> → <strong>03 Specify</strong>) and watch isolated build &amp; 6-gate validation (<strong>04 Build</strong> → <strong>05 Validate</strong>).</span></li>
-              <li><span class="welcome-step-num">5</span><span>Inspect mutation &amp; Docker Oracle evidence and export your verified <strong>Harbor 0.25.x</strong> bundle (<strong>06 Package</strong> → <strong>07 Export</strong>).</span></li>
+              <li><span class="welcome-step-num">5</span><span>Inspect mutation &amp; Docker Oracle evidence, then click <strong>Download Package (.tar.gz) ↓</strong> (cloud/GCP) or <strong>Open Package Folder</strong> (local) in <strong>06 Package</strong> / <strong>07 Export</strong> to inspect every Harbor task.</span></li>
             </ol>
           </section>
 
           <section class="welcome-panel">
-            <span class="welcome-panel-kicker">OPTION B · TERMINAL / HEADLESS CLI</span>
-            <h3>Run from Command Terminal</h3>
-
-            <div class="welcome-cmd-card">
-              <div class="welcome-cmd-head">
-                <span>1 · 1-Command Headless Factory Run (5 Tasks)</span>
-                <button type="button" class="welcome-cmd-copy" data-welcome-copy="${escapeHtml(cmdFactory)}">Copy</button>
+            <div class="welcome-panel-head">
+              <div>
+                <span class="welcome-panel-kicker">OPTION B · TERMINAL / CLI</span>
+                <h3>Run from Command Terminal</h3>
               </div>
-              <pre class="welcome-cmd-pre">${escapeHtml(cmdFactory)}</pre>
+              <div class="welcome-tabs" role="tablist" aria-label="Terminal execution mode">
+                <button type="button" role="tab" aria-selected="${activeTermTab === 'gcp'}" class="welcome-tab${activeTermTab === 'gcp' ? ' active' : ''}" data-welcome-tab="gcp">GCP Terminal Run</button>
+                <button type="button" role="tab" aria-selected="${activeTermTab === 'local'}" class="welcome-tab${activeTermTab === 'local' ? ' active' : ''}" data-welcome-tab="local">Local CLI</button>
+              </div>
             </div>
 
-            <div class="welcome-cmd-card">
-              <div class="welcome-cmd-head">
-                <span>2 · Official Harbor 0.25.x Grading Verification</span>
-                <button type="button" class="welcome-cmd-copy" data-welcome-copy="${escapeHtml(cmdHarbor)}">Copy</button>
+            ${activeTermTab === 'gcp' ? `
+              <div class="welcome-cmd-card">
+                <div class="welcome-cmd-head">
+                  <span>1 · Start Live Auto-Pilot Run on GCP (No SSH)</span>
+                  <button type="button" class="welcome-cmd-copy" data-welcome-copy="${escapeHtml(cmdGcpRun)}">Copy</button>
+                </div>
+                <pre class="welcome-cmd-pre">${escapeHtml(cmdGcpRun)}</pre>
               </div>
-              <pre class="welcome-cmd-pre">${escapeHtml(cmdHarbor)}</pre>
-            </div>
 
-            <div class="welcome-cmd-card">
-              <div class="welcome-cmd-head">
-                <span>3 · Start Interactive Web Studio Server</span>
-                <button type="button" class="welcome-cmd-copy" data-welcome-copy="${escapeHtml(cmdStart)}">Copy</button>
+              <div class="welcome-cmd-card">
+                <div class="welcome-cmd-head">
+                  <span>2 · Stream Live Stage Progress (SSE)</span>
+                  <button type="button" class="welcome-cmd-copy" data-welcome-copy="${escapeHtml(cmdGcpStream)}">Copy</button>
+                </div>
+                <pre class="welcome-cmd-pre">${escapeHtml(cmdGcpStream)}</pre>
               </div>
-              <pre class="welcome-cmd-pre">${escapeHtml(cmdStart)}</pre>
-            </div>
+
+              <div class="welcome-cmd-card">
+                <div class="welcome-cmd-head">
+                  <span>3 · Download Generated Package (.tar.gz) from GCP</span>
+                  <button type="button" class="welcome-cmd-copy" data-welcome-copy="${escapeHtml(cmdGcpDownload)}">Copy</button>
+                </div>
+                <pre class="welcome-cmd-pre">${escapeHtml(cmdGcpDownload)}</pre>
+              </div>
+
+              <div class="welcome-cmd-card">
+                <div class="welcome-cmd-head">
+                  <span>4 · Official Harbor 0.25.x Grading (nop=0.0 &amp; oracle=1.0)</span>
+                  <button type="button" class="welcome-cmd-copy" data-welcome-copy="${escapeHtml(cmdGcpHarbor)}">Copy</button>
+                </div>
+                <pre class="welcome-cmd-pre">${escapeHtml(cmdGcpHarbor)}</pre>
+              </div>
+
+              <div class="welcome-gcp-note">
+                Live GCP Studio: <a href="${escapeHtml(liveOrigin)}" target="_blank" rel="noopener">${escapeHtml(liveOrigin)}</a> · In GUI, click <strong>Download Package (.tar.gz) ↓</strong> on Stage 06/07.
+              </div>
+            ` : `
+              <div class="welcome-cmd-card">
+                <div class="welcome-cmd-head">
+                  <span>1 · 1-Command Headless Factory Run (5 Tasks)</span>
+                  <button type="button" class="welcome-cmd-copy" data-welcome-copy="${escapeHtml(cmdFactory)}">Copy</button>
+                </div>
+                <pre class="welcome-cmd-pre">${escapeHtml(cmdFactory)}</pre>
+              </div>
+
+              <div class="welcome-cmd-card">
+                <div class="welcome-cmd-head">
+                  <span>2 · Official Harbor 0.25.x Grading Verification</span>
+                  <button type="button" class="welcome-cmd-copy" data-welcome-copy="${escapeHtml(cmdHarbor)}">Copy</button>
+                </div>
+                <pre class="welcome-cmd-pre">${escapeHtml(cmdHarbor)}</pre>
+              </div>
+
+              <div class="welcome-cmd-card">
+                <div class="welcome-cmd-head">
+                  <span>3 · Start Interactive Web Studio Server</span>
+                  <button type="button" class="welcome-cmd-copy" data-welcome-copy="${escapeHtml(cmdStart)}">Copy</button>
+                </div>
+                <pre class="welcome-cmd-pre">${escapeHtml(cmdStart)}</pre>
+              </div>
+            `}
           </section>
+        </div>
         </div>
 
         <div class="welcome-foot">
@@ -1917,6 +1987,12 @@ function renderWelcomeModal() {
   root.querySelectorAll('[data-close-welcome]').forEach(el => {
     el.addEventListener('click', closeWelcomeModal);
   });
+  root.querySelectorAll('[data-welcome-tab]').forEach(tabBtn => {
+    tabBtn.addEventListener('click', () => {
+      state.welcomeTerminalTab = tabBtn.getAttribute('data-welcome-tab') || 'gcp';
+      renderWelcomeModal();
+    });
+  });
   root.querySelectorAll('[data-welcome-copy]').forEach(btn => {
     btn.addEventListener('click', () => {
       const text = btn.getAttribute('data-welcome-copy') || '';
@@ -1926,6 +2002,48 @@ function renderWelcomeModal() {
       setTimeout(() => { btn.textContent = prev; }, 1400);
     });
   });
+}
+
+function showDownloadToast(title, detail) {
+  const stack = $('#toastStack');
+  if (!stack) return { handoff() {}, complete() {}, fail() {} };
+  const el = document.createElement('div');
+  el.className = 'forge-toast';
+  const render = (iconHtml, t, d, cls = '') => {
+    el.className = `forge-toast${cls ? ` ${cls}` : ''}`;
+    el.innerHTML = `
+      ${iconHtml}
+      <div style="flex:1;min-width:0;">
+        <strong>${escapeHtml(t)}</strong>
+        <small>${escapeHtml(d)}</small>
+      </div>
+      <button type="button" class="forge-toast-close" aria-label="Dismiss notification">×</button>
+    `;
+    el.querySelector('.forge-toast-close')?.addEventListener('click', () => el.remove());
+  };
+  render('<span class="forge-toast-loader" aria-hidden="true"></span>', title, detail);
+  stack.appendChild(el);
+  let timer = null;
+  const dismiss = (delayMs) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      el.classList.add('is-leaving');
+      setTimeout(() => el.remove(), 260);
+    }, delayMs);
+  };
+  return {
+    handoff(t, d) {
+      render('<span class="forge-toast-loader" aria-hidden="true"></span>', t, d);
+    },
+    complete(doneTitle, doneDetail) {
+      render('<span class="forge-toast-icon" aria-hidden="true">✓</span>', doneTitle, doneDetail, 'is-done');
+      dismiss(5500);
+    },
+    fail(errTitle, errDetail) {
+      render('<span class="forge-toast-icon" aria-hidden="true">!</span>', errTitle, errDetail, 'is-error');
+      dismiss(5000);
+    }
+  };
 }
 
 function renderAll() {
@@ -2075,9 +2193,55 @@ function bindStageEvents() {
   });
 
   // Station 06/07 actions
-  $('#openPkgBtn')?.addEventListener('click', async () => {
+  async function triggerPackageDownload(btn, runId) {
+    if (!btn || btn.disabled) return;
+    const prevHtml = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner-inline"></span> Preparing archive…';
+    const toast = showDownloadToast(
+      'Preparing Harbor Package (.tar.gz)',
+      'Please wait while the download starts…'
+    );
+    try {
+      const response = await fetch(`/api/v1/factory-runs/${encodeURIComponent(runId)}/download-package`);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const blob = await response.blob();
+      const filename = `forge-${runId}-harbor-package.tar.gz`;
+      const url = URL.createObjectURL(blob);
+      toast.handoff('Starting browser download…', `Saving ${filename} — please wait a moment.`);
+      btn.innerHTML = '<span class="spinner-inline"></span> Saving to downloads…';
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
+      soundEngine.stepSuccess();
+      setTimeout(() => {
+        toast.complete('Download ready', `${filename} sent to your browser downloads.`);
+        btn.innerHTML = 'Downloaded ✓';
+        setTimeout(() => { btn.innerHTML = prevHtml; btn.disabled = false; }, 1800);
+      }, 2200);
+    } catch (err) {
+      toast.fail('Package download failed', err.message || 'Could not download archive.');
+      btn.innerHTML = 'Download failed';
+      setTimeout(() => { btn.innerHTML = prevHtml; btn.disabled = false; }, 2200);
+    }
+  }
+
+  $('#downloadPkgBtn')?.addEventListener('click', e => {
     if (!state.run) return;
-    await api(`/api/v1/factory-runs/${encodeURIComponent(state.run.id)}/open-package`, { method: 'POST' });
+    triggerPackageDownload(e.currentTarget, state.run.id);
+  });
+
+  $('#openPkgBtn')?.addEventListener('click', async e => {
+    if (!state.run) return;
+    const btn = e.currentTarget;
+    const res = await api(`/api/v1/factory-runs/${encodeURIComponent(state.run.id)}/open-package`, { method: 'POST' });
+    if (res?.headless && res?.downloadUrl) {
+      await triggerPackageDownload(btn, state.run.id);
+    }
   });
   $('#cleanupDockerBtn')?.addEventListener('click', async () => {
     if (!state.run) return;
@@ -2105,19 +2269,43 @@ function bindStageEvents() {
     btn.innerHTML = `${CHECK_SVG} Copied!`;
     setTimeout(() => { btn.innerHTML = prev; }, 1400);
   });
-  $('#downloadReportMdBtn')?.addEventListener('click', () => {
+  $('#downloadReportMdBtn')?.addEventListener('click', e => {
     if (!state.run) return;
-    soundEngine.stepSuccess();
-    const md = buildMarkdownReport(state.run);
-    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `forge-report-${state.run.id}.md`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
+    const btn = e.currentTarget;
+    if (btn.disabled) return;
+    const prevHtml = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner-inline"></span> Preparing .md…';
+    const toast = showDownloadToast(
+      'Preparing Audit Report (.md)',
+      'Please wait while the download starts…'
+    );
+    requestAnimationFrame(() => {
+      try {
+        soundEngine.stepSuccess();
+        const filename = `forge-report-${state.run.id}.md`;
+        const md = buildMarkdownReport(state.run);
+        const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        toast.handoff('Starting browser download…', `Saving ${filename} — please wait a moment.`);
+        btn.innerHTML = '<span class="spinner-inline"></span> Saving to downloads…';
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 30000);
+        setTimeout(() => {
+          toast.complete('Download ready', `${filename} sent to your browser downloads.`);
+          btn.innerHTML = 'Downloaded ✓';
+          setTimeout(() => { btn.innerHTML = prevHtml; btn.disabled = false; }, 1800);
+        }, 2200);
+      } catch (err) {
+        toast.fail('Report download failed', err.message || 'Could not generate report.');
+        setTimeout(() => { btn.innerHTML = prevHtml; btn.disabled = false; }, 1600);
+      }
+    });
   });
   $('#copyReproBtn')?.addEventListener('click', e => {
     const text = e.target.closest('.card')?.querySelector('.code-box')?.textContent || '';

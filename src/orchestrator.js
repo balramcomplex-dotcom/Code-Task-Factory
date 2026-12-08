@@ -23,6 +23,7 @@ const {
   persistPackageRecords
 } = require('./db-store');
 const { intakeRepository } = require('./repository-intake');
+const { notifyRunStarted, notifyRunCompleted, notifyRunBlocked } = require('./notify');
 const { runBaseline, compileOrBuildRepository } = require('./baseline');
 const { buildTaskArtifacts, buildPackage } = require('./artifacts');
 const { runHarborOracle } = require('./oracle');
@@ -162,7 +163,7 @@ function createBlocker({
 
 function emitBlocker(runId, blockerInput) {
   const blocker = createBlocker(blockerInput);
-  return updateRun(runId, run => {
+  const updated = updateRun(runId, run => {
     run.status = blocker.severity === 'PARTIAL' ? 'PARTIAL' : 'BLOCKED';
     run.stage = blocker.station;
     run.failureReason = blocker.cause;
@@ -176,6 +177,10 @@ function emitBlocker(runId, blockerInput) {
       alert: blocker
     });
   });
+  if (blocker.code !== 'PARTIAL_ACCEPTANCE') {
+    notifyRunBlocked(updated, blocker);
+  }
+  return updated;
 }
 
 async function taskStateId(name) {
@@ -837,6 +842,7 @@ async function startRun(input = {}) {
   const runs = readRawRuns().filter(r => r.id !== runId);
   runs.unshift(run);
   writeRawRuns(runs);
+  notifyRunStarted(run);
 
   if (executionMode === 'auto_pilot') {
     // Auto-Pilot enters through the same canonical dispatcher as every later
@@ -2009,6 +2015,8 @@ async function runExportStage(runId) {
     fs.rmSync(path.join(ROOT, 'data', 'validation-workspaces', runId.replace(/[^a-zA-Z0-9._-]/g, '_')), { recursive: true, force: true });
   } catch { /* non-fatal */ }
 
+  notifyRunCompleted(updated);
+
   if (finalStatus === 'PARTIAL') {
     return emitBlocker(runId, {
       station: 'EXPORT',
@@ -2113,11 +2121,48 @@ async function executeAutoPilotFrom(runId, startStation, llmOverride = {}) {
     const stationId = STATION_IDS[idx];
     latest = await runStageById(runId, stationId, llmOverride);
     if (!latest) break;
-    // Validation failures are deliberately manual. Auto-Pilot must stop at the
-    // Validate station and preserve the evidence/blocker so the operator can
-    // choose task-scoped repair, retry validation, quarantine, or restart Build.
-    // Never silently feed validation output back into Build.
-    // Pause on human-in-the-loop approval or any blocker/failure
+    // Bounded Auto-Pilot Self-Healing Loop: when Stage 05 (VALIDATE) fails with
+    // REPAIR_REQUIRED in auto_pilot mode, automatically route ONLY the failing
+    // task(s) back to Stage 04 (BUILD) within the retry budget, preserving all
+    // already-VALIDATED tasks. Step-by-Step mode still pauses manually.
+    if (
+      stationId === 'VALIDATE' &&
+      latest.executionMode !== 'step_by_step' &&
+      latest.status === 'BLOCKED' &&
+      latest.activeBlocker?.severity === 'REPAIR_REQUIRED'
+    ) {
+      const maxAutoRepairs = Math.max(0, Math.min(latest.maxRepairAttempts ?? 2, 2));
+      const failingTasks = (latest.tasks || []).filter(t => !['ACCEPTED', 'VALIDATED'].includes(t.status));
+      const maxRetriesUsed = failingTasks.reduce((m, t) => Math.max(m, t.retryAttempt || 0), 0);
+      if (failingTasks.length > 0 && maxRetriesUsed < maxAutoRepairs) {
+        const llm = resolveRunLlm(runId, llmOverride || {}, latest.llm || {});
+        const prevBlocker = latest.activeBlocker;
+        const feedback = prevBlocker ? `${prevBlocker.title}: ${prevBlocker.cause}` : (latest.failureReason || '');
+        const failedIds = failingTasks.map(t => t.displayId || t.id).join(', ');
+        latest = updateRun(runId, r => {
+          r.llm = { ...(r.llm || {}), ...publicLlmConfig(llm) };
+          r.activeBlocker = null;
+          r.status = 'RUNNING';
+          r.stage = 'BUILD';
+          r.currentStation = 'BUILD';
+          r.repairFeedback = feedback;
+          r.tasks = (r.tasks || []).map(t =>
+            ['ACCEPTED', 'VALIDATED'].includes(t.status)
+              ? t
+              : { ...t, retryAttempt: (t.retryAttempt || 0) + 1, status: 'REPAIR_PENDING' }
+          );
+          pushEvent(r, {
+            stage: 'BUILD',
+            status: 'RUNNING',
+            message: `Auto-Pilot self-healing (round ${maxRetriesUsed + 1}/${maxAutoRepairs}): routing ${failedIds} back to 04 Build · ${llm.model}`,
+            details: { provider: resolveProvider(llm), model: llm.model, failedTasks: failedIds }
+          });
+        });
+        idx = STATION_IDS.indexOf('BUILD') - 1;
+        continue;
+      }
+    }
+    // Pause on human-in-the-loop approval or any remaining blocker/failure
     if (latest.status === 'AWAITING_APPROVAL' || latest.status === 'BLOCKED' || latest.status === 'FAILED' || latest.status === 'CANCELLED') {
       break;
     }

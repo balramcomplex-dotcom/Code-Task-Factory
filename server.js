@@ -28,17 +28,53 @@ function body(req) {
   });
 }
 
-async function openPackageFolder(req, res, id) {
+function resolveSafePackagePath(id) {
   const run = orchestrator.getRun(id);
-  if (!run) return json(res, 404, { error: 'Run not found' });
+  if (!run) return { error: 'Run not found', status: 404 };
   const packagePath = run.package?.path ? path.resolve(run.package.path) : '';
   const packageRoot = path.resolve(ROOT, 'data', 'packages');
   if (!packagePath || !(packagePath === packageRoot || packagePath.startsWith(`${packageRoot}${path.sep}`)) || !fs.existsSync(packagePath)) {
-    return json(res, 404, { error: 'Package folder not found' });
+    return { error: 'Package folder not found', status: 404 };
+  }
+  return { run, packagePath };
+}
+
+async function openPackageFolder(req, res, id) {
+  const resolved = resolveSafePackagePath(id);
+  if (resolved.error) return json(res, resolved.status, { error: resolved.error });
+  const { packagePath } = resolved;
+  const downloadUrl = `/api/v1/factory-runs/${encodeURIComponent(id)}/download-package`;
+  if (process.platform === 'linux' && !process.env.DISPLAY) {
+    return json(res, 200, { ok: true, headless: true, downloadUrl, path: packagePath });
   }
   const command = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'explorer' : 'xdg-open';
   spawn(command, [packagePath], { detached: true, stdio: 'ignore' }).unref();
-  return json(res, 200, { ok: true, path: packagePath });
+  return json(res, 200, { ok: true, headless: false, downloadUrl, path: packagePath });
+}
+
+async function downloadPackageArchive(req, res, id) {
+  const resolved = resolveSafePackagePath(id);
+  if (resolved.error) return json(res, resolved.status, { error: resolved.error });
+  const { packagePath } = resolved;
+  const safeName = String(id).replace(/[^a-zA-Z0-9._-]/g, '_');
+  const parentDir = path.dirname(packagePath);
+  const baseDir = path.basename(packagePath);
+
+  res.writeHead(200, {
+    'Content-Type': 'application/gzip',
+    'Content-Disposition': `attachment; filename="forge-${safeName}-harbor-package.tar.gz"`,
+    'Cache-Control': 'no-store'
+  });
+
+  const tar = spawn('tar', ['-czf', '-', '-C', parentDir, baseDir], { stdio: ['ignore', 'pipe', 'pipe'] });
+  tar.stdout.pipe(res);
+  tar.on('error', () => {
+    if (!res.headersSent) json(res, 500, { error: 'Failed to create package archive' });
+    else res.end();
+  });
+  req.on('close', () => {
+    if (!tar.killed) tar.kill('SIGTERM');
+  });
 }
 
 async function route(req, res) {
@@ -69,6 +105,9 @@ async function route(req, res) {
   // Orchestrator state-machine transitions
   const openMatch = url.pathname.match(/^\/api\/v1\/factory-runs\/([^/]+)\/open-package$/);
   if (req.method === 'POST' && openMatch) return openPackageFolder(req, res, openMatch[1]);
+
+  const downloadMatch = url.pathname.match(/^\/api\/v1\/factory-runs\/([^/]+)\/download-package$/);
+  if (req.method === 'GET' && downloadMatch) return downloadPackageArchive(req, res, downloadMatch[1]);
 
   const cleanupDockerMatch = url.pathname.match(/^\/api\/v1\/factory-runs\/([^/]+)\/cleanup-docker$/);
   if (req.method === 'POST' && cleanupDockerMatch) {

@@ -4,6 +4,35 @@
 
 ---
 
+## Live GCP Deployment & Jury Quick-Start
+
+- **Live Web Studio (Zero Setup):** [https://cofy-forge-code-factory-105433168584.us-central1.run.app](https://cofy-forge-code-factory-105433168584.us-central1.run.app)
+  - Gemini API credentials are pre-wired in the server environment (if quota is exhausted, paste any valid Gemini API key in **Station 01 Intake**). Re-open the quick-start guide anytime via the **`? Help`** button in the top bar.
+
+### Option C: GCP Terminal / API Run (Zero Setup — Works from Any Machine)
+
+Trigger a live Auto-Pilot factory run on GCP directly from any terminal without SSH:
+
+```bash
+# 1. Start a live Auto-Pilot run on GCP
+curl -s -X POST https://cofy-forge-code-factory-105433168584.us-central1.run.app/api/v1/factory-runs \
+  -H "Content-Type: application/json" \
+  -d '{
+    "track": "track1",
+    "repository_url": "https://github.com/pallets/click.git",
+    "ref": "08b803cf32ceb2ae6a772c62d5da42757a897d44",
+    "targetAccepted": 5,
+    "difficultyMode": "mixed",
+    "executionMode": "auto_pilot",
+    "llm": { "provider": "gemini", "model": "gemini-3.5-flash-lite" }
+  }'
+
+# 2. Stream live stage-by-stage SSE progress (replace <RUN_ID> with the returned id)
+curl -N https://cofy-forge-code-factory-105433168584.us-central1.run.app/api/v1/factory-runs/<RUN_ID>/events
+```
+
+---
+
 ## Architecture Overview
 
 <table>
