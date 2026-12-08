@@ -1615,7 +1615,7 @@ function renderAlertModal() {
   });
   root.querySelector('#recoveryProvider')?.addEventListener('change', event => {
     const provider = event.target.value;
-    const defaults = { 'local-contract': 'local-deterministic', ollama: 'qwen2.5-coder:7b', gemini: state.providers?.gemini?.model || 'gemini-3.5-flash' };
+    const defaults = { 'local-contract': 'local-deterministic', ollama: state.providerStatus?.ollama?.model || 'qwen2.5-coder:7b', gemini: state.providerStatus?.gemini?.model || 'gemini-3.5-flash-lite' };
     state.recoveryLlm = { ...state.recoveryLlm, provider, model: defaults[provider] || state.recoveryLlm.model };
     renderAlertModal();
   });
@@ -2102,7 +2102,7 @@ function bindStageEvents() {
   $('#inProvider')?.addEventListener('change', e => {
     const prov = e.target.value;
     state.intakeForm.provider = prov;
-    state.intakeForm.model = prov === 'gemini' ? (state.providers?.gemini?.model || 'gemini-3.5-flash') : prov === 'ollama' ? (state.providers?.ollama?.model || 'qwen2.5-coder:7b') : 'local-deterministic';
+    state.intakeForm.model = prov === 'gemini' ? (state.providerStatus?.gemini?.model || 'gemini-3.5-flash-lite') : prov === 'ollama' ? (state.providerStatus?.ollama?.model || 'qwen2.5-coder:7b') : 'local-deterministic';
     renderTopbar();
     renderStageCanvas();
   });
@@ -2639,6 +2639,9 @@ async function init() {
     if (state.providerStatus?.ollama?.available) {
       state.intakeForm.provider = 'ollama';
       state.intakeForm.model = state.providerStatus.ollama.model || 'qwen2.5-coder:7b';
+    } else if (state.providerStatus?.gemini?.configured) {
+      state.intakeForm.provider = 'gemini';
+      state.intakeForm.model = state.providerStatus.gemini.model || 'gemini-3.5-flash-lite';
     }
   } catch { /* ignore */ }
   try {
