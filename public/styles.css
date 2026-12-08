@@ -1248,9 +1248,30 @@ button, input, select { font-family: inherit; }
   position: relative;
 }
 .progress-bar-fill {
+  position: relative;
   height: 100%;
-  background: linear-gradient(90deg, var(--coral), #00a651);
+  overflow: hidden;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--coral), #f39c6b, #00a651, var(--coral));
+  background-size: 220% 100%;
   transition: width 0.35s ease;
+  animation: progressBarFlow 2.2s linear infinite;
+}
+.progress-bar-fill::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.45) 50%, transparent 100%);
+  transform: translateX(-100%);
+  animation: progressBarShimmer 1.6s ease-in-out infinite;
+}
+@keyframes progressBarFlow {
+  0% { background-position: 0% 50%; }
+  100% { background-position: 220% 50%; }
+}
+@keyframes progressBarShimmer {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(100%); }
 }
 .progress-modal-body {
   padding: 18px 20px;
