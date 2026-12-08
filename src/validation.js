@@ -162,18 +162,15 @@ function detectTestRunnerCommand(repoPath, testFiles, language = 'javascript', i
       const declaredManager = String(pkg.packageManager || '').split('@')[0].trim().toLowerCase();
       const testScript = String(pkg.scripts?.test || '');
       const testArgs = relTests.map(file => JSON.stringify(file)).join(' ');
-      if (declaredManager === 'nub') {
-        // Nub is the repository contract. The fallback is only for hosts where
-        // the bootstrap installer cannot expose the nub binary on PATH.
+      const localVitest = path.join(repoPath, 'node_modules', '.bin', 'vitest');
+      if (fs.existsSync(localVitest)) {
+        return { bin: localVitest, args: ['run', '--no-typecheck', ...relTests] };
+      }
+      if (declaredManager === 'nub' || deps.vitest || testScript.includes('vitest') || fs.existsSync(path.join(repoPath, 'pnpm-workspace.yaml'))) {
         return {
           bin: 'sh',
-          args: ['-c', `(command -v nub >/dev/null 2>&1 && nub exec --node vitest run ${testArgs}) || (command -v corepack >/dev/null 2>&1 && corepack pnpm exec vitest run --no-typecheck ${testArgs}) || (npx -y pnpm@9 exec vitest run --no-typecheck ${testArgs})`]
+          args: ['-c', `export PATH="$HOME/.nub/bin:$HOME/.bun/bin:$PATH" COREPACK_ENABLE_STRICT=0 npm_config_package_manager_strict=false; (command -v nub >/dev/null 2>&1 && nub exec --node vitest run ${testArgs}) || (command -v pnpm >/dev/null 2>&1 && pnpm --config.package-manager-strict=false exec vitest run --no-typecheck ${testArgs}) || (npx -y pnpm@9 --config.package-manager-strict=false exec vitest run --no-typecheck ${testArgs}) || (npx --no-install vitest run --no-typecheck ${testArgs})`]
         };
-      }
-      if (deps.vitest || testScript.includes('vitest') || fs.existsSync(path.join(repoPath, 'pnpm-workspace.yaml'))) {
-        const localVitest = path.join(repoPath, 'node_modules', '.bin', 'vitest');
-        if (fs.existsSync(localVitest)) return { bin: localVitest, args: ['run', '--no-typecheck', ...relTests] };
-        return { bin: 'sh', args: ['-c', `(pnpm vitest run --no-typecheck ${relTests.join(' ')} || npx vitest run --no-typecheck ${relTests.join(' ')})`] };
       }
       if (deps.jest || testScript.includes('jest')) {
         const localJest = path.join(repoPath, 'node_modules', '.bin', 'jest');
@@ -264,11 +261,11 @@ async function runDynamicTaskValidation(runId, task, profile, repository, onGate
     } catch { /* use detected command */ }
     if (declaredManager === 'nub') {
       const excludes = ignoredTests.map(file => ` --exclude ${JSON.stringify(file)}`).join('');
-      return execShellCheck(checkName, 'sh', ['-c', `(command -v nub >/dev/null 2>&1 && nub run test) || (command -v corepack >/dev/null 2>&1 && corepack pnpm exec vitest run --no-typecheck${excludes}) || (npx -y pnpm@9 exec vitest run --no-typecheck${excludes})`], repoPath, 0, timeout);
+      return execShellCheck(checkName, 'sh', ['-c', `export PATH="$HOME/.nub/bin:$HOME/.bun/bin:$PATH" COREPACK_ENABLE_STRICT=0 npm_config_package_manager_strict=false; (command -v nub >/dev/null 2>&1 && nub run test) || (command -v pnpm >/dev/null 2>&1 && pnpm --config.package-manager-strict=false exec vitest run --no-typecheck${excludes}) || (npx -y pnpm@9 --config.package-manager-strict=false exec vitest run --no-typecheck${excludes})`], repoPath, 0, timeout);
     }
     if (baseBin === 'pnpm') {
       const excludes = ignoredTests.map(file => ` --exclude ${JSON.stringify(file)}`).join('');
-      return execShellCheck(checkName, 'sh', ['-c', `pnpm --config.package-manager-strict=false vitest run --no-typecheck${excludes} || npx -y pnpm@9 vitest run --no-typecheck${excludes}`], repoPath, 0, timeout);
+      return execShellCheck(checkName, 'sh', ['-c', `export COREPACK_ENABLE_STRICT=0 npm_config_package_manager_strict=false; pnpm --config.package-manager-strict=false vitest run --no-typecheck${excludes} || npx -y pnpm@9 --config.package-manager-strict=false vitest run --no-typecheck${excludes}`], repoPath, 0, timeout);
     }
     return execShellCheck(checkName, baseBin, baseArgs, repoPath, 0, timeout);
   };

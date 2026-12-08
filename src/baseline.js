@@ -24,23 +24,43 @@ async function bootstrapNodeDependencies(repoPath, onLog = () => {}) {
   const started = Date.now();
   onLog(`Installing repository dependencies via ${mgr}...`);
   console.log(`[DEPS_INSTALL] Bootstrapping ${mgr} dependencies in ${repoPath}`);
-  if (isNub) {
-    await exec('sh', ['-c', 'if ! command -v nub >/dev/null 2>&1; then curl -fsSL https://raw.githubusercontent.com/nubjs/nub/0ae8783f1f93763c56dfc827892cfb679e8a0a77/install.sh | bash -s -- 0.8.3; fi && (nub install --frozen-lockfile || pnpm install --no-frozen-lockfile --ignore-scripts --config.package-manager-strict=false --config.strict-store-pkg-content-check=false)'], { cwd: repoPath, timeout: 300000, maxBuffer: 8 * 1024 * 1024 });
-  } else if (isPnpm) {
+  const extraBins = [
+    process.env.HOME ? path.join(process.env.HOME, '.nub', 'bin') : '',
+    process.env.HOME ? path.join(process.env.HOME, '.bun', 'bin') : ''
+  ].filter(Boolean).join(':');
+  const universalEnv = {
+    ...process.env,
+    PATH: extraBins ? `${extraBins}:${process.env.PATH || ''}` : (process.env.PATH || ''),
+    npm_config_package_manager_strict: 'false',
+    COREPACK_ENABLE_STRICT: '0'
+  };
+  const pnpmFlags = '--no-frozen-lockfile --ignore-scripts --config.package-manager-strict=false --config.strict-store-pkg-content-check=false';
+  const ensureWorkspaceYaml = () => {
     const wsYaml = path.join(repoPath, 'pnpm-workspace.yaml');
     if (!fs.existsSync(wsYaml) && fs.existsSync(path.join(repoPath, 'package.json'))) {
       try {
         const pkg = JSON.parse(fs.readFileSync(path.join(repoPath, 'package.json'), 'utf8'));
-        const ws = Array.isArray(pkg.workspaces) ? pkg.workspaces : (pkg.workspaces?.packages || ['packages/*']);
-        fs.writeFileSync(wsYaml, `packages:\n${ws.map(w => `  - ${JSON.stringify(w)}`).join('\n')}\n`, 'utf8');
-        onLog(`Generated pnpm-workspace.yaml from package.json workspaces (${ws.join(', ')})`);
+        if (pkg.workspaces) {
+          const ws = Array.isArray(pkg.workspaces) ? pkg.workspaces : (pkg.workspaces?.packages || ['packages/*']);
+          fs.writeFileSync(wsYaml, `packages:\n${ws.map(w => `  - ${JSON.stringify(w)}`).join('\n')}\n`, 'utf8');
+          onLog(`Generated pnpm-workspace.yaml from package.json workspaces (${ws.join(', ')})`);
+        }
       } catch { /* ignore */ }
     }
-    const env = { ...process.env, npm_config_package_manager_strict: 'false', COREPACK_ENABLE_STRICT: '0' };
-    const pnpmFlags = '--no-frozen-lockfile --ignore-scripts --config.package-manager-strict=false --config.strict-store-pkg-content-check=false';
-    await exec('sh', ['-c', `(pnpm install ${pnpmFlags} || npx -y pnpm@9 install ${pnpmFlags})`], { cwd: repoPath, env, timeout: 300000, maxBuffer: 8 * 1024 * 1024 });
+  };
+
+  if (isNub) {
+    ensureWorkspaceYaml();
+    await exec(
+      'sh',
+      ['-c', `if ! command -v nub >/dev/null 2>&1; then curl -fsSL https://raw.githubusercontent.com/nubjs/nub/0ae8783f1f93763c56dfc827892cfb679e8a0a77/install.sh | bash -s -- 0.8.3 || true; fi; (command -v nub >/dev/null 2>&1 && nub install --frozen-lockfile) || (command -v pnpm >/dev/null 2>&1 && pnpm install ${pnpmFlags}) || (npx -y pnpm@9 install ${pnpmFlags})`],
+      { cwd: repoPath, env: universalEnv, timeout: 300000, maxBuffer: 8 * 1024 * 1024 }
+    );
+  } else if (isPnpm) {
+    ensureWorkspaceYaml();
+    await exec('sh', ['-c', `(pnpm install ${pnpmFlags} || npx -y pnpm@9 install ${pnpmFlags})`], { cwd: repoPath, env: universalEnv, timeout: 300000, maxBuffer: 8 * 1024 * 1024 });
   } else if (isYarn) {
-    await exec('sh', ['-c', 'yarn install || corepack yarn install'], { cwd: repoPath, timeout: 300000, maxBuffer: 8 * 1024 * 1024 });
+    await exec('sh', ['-c', 'yarn install || corepack yarn install'], { cwd: repoPath, env: universalEnv, timeout: 300000, maxBuffer: 8 * 1024 * 1024 });
   } else {
     await exec('sh', ['-c', 'npm ci --no-audit --no-fund || npm install --no-audit --no-fund'], { cwd: repoPath, timeout: 300000, maxBuffer: 8 * 1024 * 1024 });
   }
