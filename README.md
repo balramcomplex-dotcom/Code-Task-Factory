@@ -1,10 +1,10 @@
 # FORGE — Automated Coding Task Factory (Track 1)
 
-**FORGE** is an automated, 7-station state-machine **Coding Task Factory** built for **Track 1** of the Innodata AI Hackathon. Given a clean Track 1 starter repository (`pallets/click`, `colinhacks/zod`, or `open-source-parsers/jsoncpp`) at a pinned 40-character Git commit SHA, FORGE autonomously discovers, specifies, implements, validates (including **mutation testing**), and exports **5 substantively distinct feature-development task packages** strictly adhering to **Harbor `0.25.x`**.
+**FORGE** is an automated, 7-station state-machine **Coding Task Factory**.  Given a clean starter repository (`pallets/click`, `colinhacks/zod`, or `open-source-parsers/jsoncpp`) at a pinned 40-character Git commit SHA, FORGE autonomously discovers, specifies, implements, validates (including **mutation testing**), and exports **5 substantively distinct feature-development task packages** strictly adhering to **Harbor `0.25.x`**.
 
 ---
 
-## Live GCP Deployment & Jury Quick-Start
+## Live GCP Deployment & Quick-Start
 
 - **Live Web Studio (Zero Setup):** [https://cofy-forge-code-factory-105433168584.us-central1.run.app](https://cofy-forge-code-factory-105433168584.us-central1.run.app)
   - Gemini API credentials are pre-wired in the server environment (if quota is exhausted, paste any valid Gemini API key in **Station 01 Intake**). Re-open the quick-start guide anytime via the **`? Help`** button in the top bar.
